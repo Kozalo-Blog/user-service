@@ -22,7 +22,7 @@ services:
     depends_on:
       - postgres
   postgres:
-    image: postgres:14.5-alpine
+    image: postgres:19-alpine
     container_name: user-service-postgres
     environment:
       - POSTGRES_PORT
