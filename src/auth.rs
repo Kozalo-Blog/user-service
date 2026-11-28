@@ -20,7 +20,7 @@ const BEARER_PREFIX: &str = "Bearer ";
 #[derive(Debug, Copy, Clone)]
 pub struct AuthConfig {
     /// When unset, calls without a token are still served (and counted as anonymous), but a wrong token is always rejected.
-    // TODO(#24 cleanup): remove the flag once every consumer sends its token
+    // TODO(#31): remove the flag once every consumer sends its token
     pub required: bool,
 }
 

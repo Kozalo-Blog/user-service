@@ -7,7 +7,7 @@ use prometheus::core::Collector;
 use crate::dto::ServiceIdentity;
 
 /// The `service` label of calls made without a token.
-// TODO(#24 cleanup): drop once every consumer sends its token
+// TODO(#31): drop once every consumer sends its token
 pub const ANONYMOUS: &str = "anonymous";
 
 #[derive(Debug, Copy, Clone, Display)]

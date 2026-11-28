@@ -88,7 +88,7 @@ impl<U: Users, S: Services> GrpcServer<U, S> {
     async fn register_impl(&self, caller: &Caller, req: RegistrationRequest) -> Result<RegistrationResponse, Status> {
         let service = match caller {
             Some(identity) => ServiceRef::from(identity),
-            // TODO(#24 cleanup): require the token and drop the `service` field
+            // TODO(#31): require the token and drop the `service` field
             None => {
                 let service = req.service
                     .ok_or_invalid_argument("The 'service' field is not set")

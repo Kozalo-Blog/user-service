@@ -219,7 +219,7 @@ where
 {
     let service = match (&caller, req.service) {
         (Some(identity), _) => ServiceRef::from(identity),
-        // TODO(#24 cleanup): require the token and drop the `service` field
+        // TODO(#31): require the token and drop the `service` field
         (None, Some(service)) => usecases::legacy_service_ref(&repos, &service).await
             .log_route_error("Failed to get the service")?,
         (None, None) => return Err(RouteError::new_bad_request()

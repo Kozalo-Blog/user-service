@@ -13,7 +13,7 @@ use crate::dto::{ExternalUser, PremiumVariant, Service};
 pub struct RegistrationRequest {
     pub user: ExternalUser,
     /// Identifies the service of an unauthenticated caller; ignored when the token is sent.
-    // TODO(#24 cleanup): remove
+    // TODO(#31): remove
     #[serde(default)]
     pub service: Option<Service>,
     #[serde(default)]

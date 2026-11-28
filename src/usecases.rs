@@ -79,7 +79,7 @@ pub async fn activate_service<U: Users, S: Services>(
 }
 
 /// Finds or creates the service named in the request of an unauthenticated caller.
-// TODO(#24 cleanup): remove together with the unauthenticated `register` flow
+// TODO(#31): remove together with the unauthenticated `register` flow
 pub async fn legacy_service_ref<U: Users, S: Services>(repos: &Repositories<U, S>, service: &Service) -> RepoResult<ServiceRef> {
     let id = match repos.services.get_id(service).await? {
         Some(id) => id,

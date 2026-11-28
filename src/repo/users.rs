@@ -121,7 +121,7 @@ impl Users for UsersPostgres {
             }
             UserId::External(external_id) => {
                 tracing::debug!(external_id, "Fetching user by external ID");
-                // TODO(#24 cleanup): make `service_id` mandatory once every consumer sends its token
+                // TODO(#31): make `service_id` mandatory once every consumer sends its token
                 sqlx::query_as!(UserInternal,
                     "SELECT id, name, language_code, location, premium_till FROM Users u
                     JOIN User_Service_Mappings usm ON u.id = usm.user_id

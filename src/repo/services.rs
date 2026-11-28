@@ -8,7 +8,7 @@ use crate::repo::error::RepoError;
 pub type TokenHash = [u8; 32];
 
 pub trait Services: Send + Sync {
-    // TODO(#24 cleanup): `create` and `get_id` serve only the legacy unauthenticated `register` flow.
+    // TODO(#31): `create` and `get_id` serve only the legacy unauthenticated `register` flow.
     fn create(&self, service_type: ServiceType, name: &str) -> impl Future<Output = Result<i32, RepoError<TypeConversionError>>> + Send;
     fn get_id(&self, service: &Service) -> impl Future<Output = Result<Option<i32>, RepoError<TypeConversionError>>> + Send;
 
