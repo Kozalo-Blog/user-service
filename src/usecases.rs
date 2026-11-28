@@ -3,7 +3,7 @@
 use derive_more::Display;
 use thiserror::Error;
 use crate::auth::generate_token;
-use crate::dto::{ExternalUser, RegistrationResponse, RegistrationStatus, SavedUser, Service, ServiceIdentity, ServiceRef, ServiceRegistration};
+use crate::dto::{ExternalUser, RegistrationResponse, RegistrationStatus, SavedUser, Service, ServiceIdentity, ServiceRef, ServiceRegistration, ServiceType};
 use crate::dto::error::TypeConversionError;
 use crate::repo::Repositories;
 use crate::repo::error::RepoError;
@@ -94,6 +94,8 @@ pub enum ServiceRegistrationError {
     UnknownTenant,
     #[display("the service belongs to another tenant")]
     Forbidden,
+    #[display("the service type {_0:?} is deprecated")]
+    DeprecatedType(ServiceType),
     #[display("{_0}")]
     Repo(RepoError<TypeConversionError>),
 }
@@ -109,6 +111,9 @@ pub async fn register_service<U: Users, S: Services>(
     let tenant_id = tenant_key
         .and_then(|key| tenants.identify(key))
         .ok_or(ServiceRegistrationError::UnknownTenant)?;
+    if service.service_type.is_deprecated() {
+        return Err(ServiceRegistrationError::DeprecatedType(service.service_type));
+    }
     let (token, token_hash) = generate_token();
     match repos.services.register(service, tenant_id, &token_hash).await
         .map_err(ServiceRegistrationError::Repo)?

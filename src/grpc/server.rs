@@ -176,6 +176,7 @@ impl<U: Users, S: Services> GrpcServer<U, S> {
                     self.ctx.metrics.record_auth_failure(Interface::Grpc, "forbidden");
                     Status::permission_denied(e.to_string())
                 }
+                ServiceRegistrationError::DeprecatedType(_) => Status::invalid_argument(e.to_string()),
                 ServiceRegistrationError::Repo(e) => internal_status(e),
             })?;
         Ok(ServiceRegistrationResponse { token })

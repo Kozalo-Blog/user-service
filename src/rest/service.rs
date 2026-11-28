@@ -263,6 +263,7 @@ where
                     ctx.metrics.record_auth_failure(Interface::Rest, "forbidden");
                     RouteError::new_forbidden()
                 }
+                ServiceRegistrationError::DeprecatedType(_) => RouteError::new_bad_request(),
                 ServiceRegistrationError::Repo(_) => RouteError::new_internal_server(),
             };
             tracing::warn!(error = %e, "Service registration failed");

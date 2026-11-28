@@ -46,6 +46,20 @@ curl -X POST -H "X-Tenant-Key: $TENANT_KEY" -H "Content-Type: application/json" 
   http://user-service:8080/api/rest/v1/service
 ```
 
+* Service types (`kind` in gRPC, `type` in REST):
+
+  | gRPC                               | REST                  |
+  |------------------------------------|-----------------------|
+  | `SERVICE_TYPE_TELEGRAM_BOT`        | `telegram-bot`        |
+  | `SERVICE_TYPE_WEBSITE`             | `website`             |
+  | `SERVICE_TYPE_ANDROID_APPLICATION` | `android-application` |
+  | `SERVICE_TYPE_IOS_APPLICATION`     | `ios-application`     |
+  | `SERVICE_TYPE_DESKTOP_APPLICATION` | `desktop-application` |
+  | `SERVICE_TYPE_BACKEND`             | `backend`             |
+
+  `SERVICE_TYPE_TELEGRAM_CHANNEL` and `SERVICE_TYPE_APPLICATION` are deprecated: existing services of these types keep
+  working, but `registerService` refuses to create new ones (`INVALID_ARGUMENT` / `400`). Only Telegram bots share
+  users with each other; every other service has users of its own.
 * A service that already exists but has no owner (every service registered before #24) is **claimed** by the
   tenant. Its id and users stay the same.
 * Calling it again for your own service **rotates** the token: the old token stops working at once. Use this if the

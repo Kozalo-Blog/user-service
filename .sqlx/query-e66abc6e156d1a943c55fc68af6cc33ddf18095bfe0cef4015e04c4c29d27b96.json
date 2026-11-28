@@ -26,7 +26,11 @@
                 "telegram-bot",
                 "telegram-channel",
                 "website",
-                "application"
+                "application",
+                "android-application",
+                "ios-application",
+                "desktop-application",
+                "backend"
               ]
             }
           }

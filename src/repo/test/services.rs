@@ -28,6 +28,23 @@ async fn test_services() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Every Rust variant must have its value in the `service_type` enum of the database.
+#[tokio::test]
+async fn test_all_service_types_are_stored() -> anyhow::Result<()> {
+    let (_container, db) = start_postgres().await;
+    let services = repo::ServicesPostgres::new(db);
+
+    for service_type in [ServiceType::TelegramBot, ServiceType::TelegramChannel, ServiceType::Website,
+                         ServiceType::Application, ServiceType::AndroidApplication, ServiceType::IosApplication,
+                         ServiceType::DesktopApplication, ServiceType::Backend] {
+        let name = format!("{service_type:?}");
+        let id = services.create(service_type, &name).await?;
+        let service = Service { name, service_type };
+        assert_eq!(services.get_id(&service).await?, Some(id), "{service_type:?}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_service_registration() -> anyhow::Result<()> {
     let (_container, db) = start_postgres().await;

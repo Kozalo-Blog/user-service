@@ -183,6 +183,18 @@ async fn test_service_auth() -> anyhow::Result<()> {
     let second_token = client.register_service(with_metadata(bot("SecondBot"), "x-tenant-key", TENANT_KEY)?).await?
         .into_inner().token;
 
+    // new services of deprecated types can't be registered, the new types can
+    #[allow(deprecated)]
+    for kind in [ServiceType::TelegramChannel, ServiceType::Application] {
+        let service = Service { name: "Old".to_owned(), kind: kind as i32 };
+        let resp = client.register_service(with_metadata(service, "x-tenant-key", TENANT_KEY)?).await;
+        assert_eq!(resp.err().map(|s| s.code()), Some(Code::InvalidArgument), "{kind:?}");
+    }
+    for kind in [ServiceType::AndroidApplication, ServiceType::IosApplication, ServiceType::DesktopApplication, ServiceType::Backend] {
+        let service = Service { name: format!("{kind:?}"), kind: kind as i32 };
+        client.register_service(with_metadata(service, "x-tenant-key", TENANT_KEY)?).await?;
+    }
+
     // the token is required and must be valid
     let get_req = || GetUserRequest { id: 42, by_external_id: true };
     let resp = client.get(get_req()).await;

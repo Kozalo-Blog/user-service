@@ -7,9 +7,24 @@ use serde_derive::{Deserialize, Serialize};
 #[serde(rename_all = "kebab-case")]
 pub enum ServiceType {
     TelegramBot,
+    /// Deprecated: see [`ServiceType::is_deprecated`].
     TelegramChannel,
     Website,
+    /// Deprecated in favour of the specific application types: see [`ServiceType::is_deprecated`].
     Application,
+    AndroidApplication,
+    #[sqlx(rename = "ios-application")]
+    #[serde(rename = "ios-application")]
+    IosApplication,
+    DesktopApplication,
+    Backend,
+}
+
+impl ServiceType {
+    /// Services of a deprecated type keep working, but new ones can't be registered.
+    pub fn is_deprecated(self) -> bool {
+        matches!(self, ServiceType::TelegramChannel | ServiceType::Application)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, From, PartialEq, Eq)]
