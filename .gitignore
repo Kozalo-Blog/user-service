@@ -3,3 +3,4 @@
 .env
 .idea
 .claude
+/config/tenants.yaml

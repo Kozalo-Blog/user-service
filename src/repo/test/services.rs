@@ -1,4 +1,5 @@
-use crate::dto::{Service, ServiceType};
+use crate::dto::{Service, ServiceRegistration, ServiceType};
+use crate::auth::generate_token;
 use crate::repo;
 use crate::repo::services::Services;
 use crate::repo::test::start_postgres;
@@ -23,6 +24,40 @@ async fn test_services() -> anyhow::Result<()> {
 
     assert_eq!(created_id, fetched_id);
     assert_eq!(created_id, fetched_cached_id);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_service_registration() -> anyhow::Result<()> {
+    let (_container, db) = start_postgres().await;
+    let services = repo::ServicesPostgres::new(db);
+
+    let legacy = Service { name: TEST_NAME.to_owned(), service_type: ServiceType::TelegramBot };
+    let legacy_id = services.create(legacy.service_type, &legacy.name).await?;
+
+    // an unowned service is claimed by the first tenant
+    let (_, first_hash) = generate_token();
+    assert_eq!(services.register(&legacy, "kozalo", &first_hash).await?, ServiceRegistration::Claimed);
+    let identity = services.find_by_token_hash(&first_hash).await?.expect("the token must work");
+    assert_eq!((identity.id, identity.tenant_id.as_str()), (legacy_id, "kozalo"));
+
+    // the owner rotates the token: the old one stops working at once, even though it was cached
+    let (_, second_hash) = generate_token();
+    assert_eq!(services.register(&legacy, "kozalo", &second_hash).await?, ServiceRegistration::Rotated);
+    assert!(services.find_by_token_hash(&first_hash).await?.is_none());
+    assert!(services.find_by_token_hash(&second_hash).await?.is_some());
+
+    // another tenant can't take the service over
+    let (_, third_hash) = generate_token();
+    assert_eq!(services.register(&legacy, "stranger", &third_hash).await?, ServiceRegistration::Forbidden);
+    assert!(services.find_by_token_hash(&third_hash).await?.is_none());
+
+    // a new service is created with its token
+    let new_service = Service { name: "NewBot".to_owned(), service_type: ServiceType::TelegramBot };
+    assert_eq!(services.register(&new_service, "stranger", &third_hash).await?, ServiceRegistration::Created);
+    let identity = services.find_by_token_hash(&third_hash).await?.expect("the token must work");
+    assert_eq!(identity.name, "NewBot");
 
     Ok(())
 }

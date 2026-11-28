@@ -4,6 +4,11 @@ mod env;
 mod grpc;
 mod rest;
 mod observability;
+mod auth;
+mod context;
+mod metrics;
+mod tenants;
+mod usecases;
 
 use std::net::Ipv6Addr;
 use std::sync::Arc;
@@ -18,6 +23,7 @@ use tonic::transport::Server;
 use tonic_tracing_opentelemetry::middleware::server::OtelGrpcLayer;
 use tower::ServiceBuilder;
 use crate::grpc::generated::user_service_server::UserServiceServer;
+use crate::context::AppContext;
 use crate::grpc::server::GrpcServer;
 
 const AXUM_PORT: u16 = 8080;
@@ -35,11 +41,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rest_repos = Arc::new(repo::ProdRepositories::from_db(db));
     let grpc_repos = rest_repos.clone();
 
+    let prometheus = prometheus::Registry::new();
+    let ctx = AppContext {
+        auth: auth::AuthConfig::from_env(),
+        tenants: Arc::new(tenants::Tenants::from_env()?),
+        metrics: metrics::Metrics::new(&prometheus)?,
+    };
+    let grpc_ctx = ctx.clone();
+
     let rest_srv_handle = tokio::spawn(async move {
-        run_rest_server(rest_repos).await
+        run_rest_server(rest_repos, ctx, prometheus).await
     });
     let grpc_srv_handle = tokio::spawn(async move {
-        run_grpc_server(grpc_repos).await
+        run_grpc_server(grpc_repos, grpc_ctx).await
     });
 
     let (rest_res, grpc_res) = join!(rest_srv_handle, grpc_srv_handle);
@@ -49,12 +63,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn run_rest_server(repos: Arc<repo::ProdRepositories>) -> anyhow::Result<()> {
-    let prometheus = prometheus::Registry::new();
+async fn run_rest_server(repos: Arc<repo::ProdRepositories>, ctx: AppContext, prometheus: prometheus::Registry) -> anyhow::Result<()> {
     let (prometheus_layer, metric_handle) = PrometheusMetricLayer::pair();
 
     let app = axum::Router::new()
-        .nest("/api/rest/v1/user", rest::router(repos))
+        .nest("/api/rest/v1/user", rest::router(repos.clone(), ctx.clone()))
+        .nest("/api/rest/v1/service", rest::service_router(repos, ctx))
         .layer(prometheus_layer)
         .layer(OtelInResponseLayer)
         .layer(OtelAxumLayer::default())
@@ -85,10 +99,10 @@ async fn run_rest_server(repos: Arc<repo::ProdRepositories>) -> anyhow::Result<(
     Ok(())
 }
 
-async fn run_grpc_server(repos: Arc<repo::ProdRepositories>) -> anyhow::Result<()> {
+async fn run_grpc_server(repos: Arc<repo::ProdRepositories>, ctx: AppContext) -> anyhow::Result<()> {
     Server::builder()
         .layer(ServiceBuilder::new().layer(OtelGrpcLayer::default()))
-        .add_service(UserServiceServer::new(GrpcServer::new(repos)))
+        .add_service(UserServiceServer::new(GrpcServer::new(repos, ctx)))
         .serve_with_shutdown(([0,0,0,0], TONIC_PORT).into(), shutdown_signal())
         .await?;
     Ok(())

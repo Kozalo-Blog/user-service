@@ -24,7 +24,7 @@ cargo fmt
 cargo clippy
 
 # SQLx offline compilation
-cargo sqlx prepare -- --lib
+cargo sqlx prepare -- --all-targets   # the tests use query! macros too
 ```
 
 ## Architecture
@@ -43,6 +43,11 @@ See `src/main.rs` for concurrent server startup.
 src/
 ├── main.rs           - Server initialization and startup
 ├── env.rs            - Environment variable utilities
+├── auth.rs           - Service tokens: generation, hashing, authentication
+├── tenants.rs        - Tenants allowed to register services (YAML file)
+├── metrics.rs        - Per-consumer Prometheus counters
+├── context.rs        - AppContext shared by both servers (auth config, tenants, metrics)
+├── usecases.rs       - Flows shared by REST and gRPC (register user/service, activate service)
 ├── observability.rs  - Distributed tracing setup
 ├── dto/              - Data transfer objects and domain models
 ├── repo/             - Repository pattern (database abstraction)
@@ -50,6 +55,7 @@ src/
 │   └── services.rs   - Services trait and PostgreSQL implementation
 ├── rest/             - REST API handlers and error handling
 │   ├── service.rs    - Axum route handlers
+│   ├── auth.rs       - Middleware that authenticates the caller and counts the request
 │   └── error.rs      - RestErrorExt extension trait
 └── grpc/             - gRPC API handlers
     ├── server.rs     - Tonic service implementation
@@ -71,6 +77,16 @@ Protocol buffers managed as git submodule:
 - Build: `build.rs` compiles protos using `tonic-build`
 - Update: `git submodule update --remote proto`
 
+### Authentication and id spaces
+
+See `docs/migration-24.md` for the consumer side.
+- Each call carries `authorization: Bearer <token>`. `auth::authenticate` resolves it into a `ServiceIdentity`,
+  or `None` for a call without a token while `AUTH_REQUIRED` is off.
+- gRPC handlers call `self.authenticate()` and wrap the result in `self.observe()`. REST uses the `authenticate_layer` middleware.
+- Tokens are issued by `registerService` to tenants from `TENANTS_FILE`. Only SHA-256 hashes are stored.
+- Telegram bots share one external-id space (`shares_telegram_ids` in `repo/users.rs`). Other service types have per-service spaces.
+- Legacy paths for unauthenticated callers are marked with `TODO(#24 cleanup)`.
+
 ## Configuration
 
 Environment variables (see `.env.example`):
@@ -85,6 +101,10 @@ RUST_LOG=info,user_service=debug
 
 # OpenTelemetry (optional)
 OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
+
+# Authentication
+AUTH_REQUIRED=false                  # reject calls without a service token
+TENANTS_FILE=/config/tenants.yaml    # tenants allowed to register services
 ```
 
 ## Database
@@ -122,6 +142,8 @@ Configuration in `src/observability.rs`:
 
 - **Autometrics**: Function-level metrics at `/metrics`
 - **Prometheus**: Custom metrics via `axum-prometheus`
+- **Consumers**: `user_service_consumer_requests_total{service,tenant,interface,method,code}` and
+  `user_service_auth_failures_total{interface,reason}` in `src/metrics.rs`
 - **Tracing**: Request-level distributed traces
 
 ## Error Handling

@@ -12,8 +12,17 @@ use crate::dto::{ExternalUser, PremiumVariant, Service};
 #[derive(Deserialize)]
 pub struct RegistrationRequest {
     pub user: ExternalUser,
-    pub service: Service,
-    pub consent_info: serde_json::Value,
+    /// Identifies the service of an unauthenticated caller; ignored when the token is sent.
+    // TODO(#24 cleanup): remove
+    #[serde(default)]
+    pub service: Option<Service>,
+    #[serde(default)]
+    pub consent_info: Option<serde_json::Value>,
+}
+
+#[derive(Serialize)]
+pub struct ServiceRegistrationResult {
+    pub token: String,
 }
 
 /// Query parameters for `GET /search`. Internal and external ids are named explicitly and may be
@@ -74,6 +83,12 @@ impl IntoResponse for Success {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RestError {
     reason: String
+}
+
+impl RestError {
+    pub fn new(reason: &str) -> Self {
+        Self { reason: reason.to_owned() }
+    }
 }
 
 impl <T: std::error::Error> From<T> for RestError {

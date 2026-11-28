@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, name, type AS \"service_type: ServiceType\", tenant_id AS \"tenant_id!\"\n                FROM Services WHERE token_hash = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "services",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "services",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "service_type: ServiceType",
+        "type_info": {
+          "Custom": {
+            "name": "service_type",
+            "kind": {
+              "Enum": [
+                "telegram-bot",
+                "telegram-channel",
+                "website",
+                "application"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "services",
+            "name": "type"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "tenant_id!",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "services",
+            "name": "tenant_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "4458b549b43f6e45e7f69a15bda99550ab5017522163c9302734a7dd057fecc8"
+}

@@ -10,9 +10,13 @@ services:
       - DATABASE_URL=postgres://${POSTGRES_USER:?error}:${POSTGRES_PASSWORD:?error}@${POSTGRES_HOST:?error}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:?error}
       - DATABASE_MAX_CONNECTIONS
       - OTEL_EXPORTER_OTLP_PROTOCOL
+      - AUTH_REQUIRED
+      - TENANTS_FILE
     expose:
       - 8080
       - 8090
+    volumes:
+      - ./config:/config:ro
     networks:
       - postgres-network
     labels:

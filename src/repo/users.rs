@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use derive_more::{Constructor, From};
 use num_traits::Zero;
 use sqlx::postgres::PgQueryResult;
-use crate::dto::{SavedUser, Code, ExternalUser, error::TypeConversionError, Location, PremiumVariant};
+use crate::dto::{SavedUser, Code, ExternalUser, error::TypeConversionError, Location, PremiumVariant, ServiceRef, ServiceType};
 use crate::repo::error::RepoError;
 
 #[derive(sqlx::FromRow)]
@@ -76,13 +76,32 @@ impl From<Location> for UpdateTarget {
     }
 }
 
+/// A user found in the id space of a service.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct UserLink {
+    pub user_id: i64,
+    /// Whether the user is already mapped to the service the lookup was made for.
+    pub linked: bool,
+}
+
+/// Telegram bots see the same user ids, so a user of one bot is the same user for every other bot.
+/// Any other kind of service has an id space of its own.
+fn shares_telegram_ids(service_type: ServiceType) -> bool {
+    matches!(service_type, ServiceType::TelegramBot)
+}
+
 pub trait Users: Send + Sync {
-    fn get(&self, id: UserId) -> impl Future<Output = Result<Option<SavedUser>, RepoError<TypeConversionError>>> + Send;
+    /// External ids are resolved among the users mapped to `service_id`, or among all users if it's `None`.
+    fn get(&self, id: UserId, service_id: Option<i32>) -> impl Future<Output = Result<Option<SavedUser>, RepoError<TypeConversionError>>> + Send;
     /// Batch fetch. Keyed by the [`UserId`] the caller passed so results can be correlated.
-    /// Missing ids are simply absent from the map.
-    fn get_many(&self, ids: Vec<UserId>) -> impl Future<Output = Result<HashMap<UserId, SavedUser>, RepoError<TypeConversionError>>> + Send;
+    /// Missing ids are simply absent from the map. `service_id` scopes external ids as in [`Users::get`].
+    fn get_many(&self, ids: Vec<UserId>, service_id: Option<i32>) -> impl Future<Output = Result<HashMap<UserId, SavedUser>, RepoError<TypeConversionError>>> + Send;
     fn register(&self, user: ExternalUser, service_id: i32, consent_info: serde_json::Value) -> impl Future<Output = Result<i64, RepoError<TypeConversionError>>> + Send;
-    fn get_user_id(&self, service_id: i32, external_id: i64) -> impl Future<Output = Result<Option<i64>, RepoError<TypeConversionError>>> + Send;
+    /// Looks the user up in the id space of the service (see [`shares_telegram_ids`]).
+    fn find_in_id_space(&self, service: ServiceRef, external_id: i64) -> impl Future<Output = Result<Option<UserLink>, RepoError<TypeConversionError>>> + Send;
+    /// Maps an existing user to one more service and records the consent for it.
+    /// Without `consent_info`, the consent is inherited from the service the user consented to first.
+    fn link_service(&self, user_id: i64, service_id: i32, external_id: i64, consent_info: Option<serde_json::Value>) -> impl Future<Output = Result<(), RepoError<TypeConversionError>>> + Send;
     fn update_value(&self, user_id: i64, target: UpdateTarget) -> impl Future<Output = Result<(), RepoError<TypeConversionError>>> + Send;
     fn activate_premium(&self, user_id: i64, variant: PremiumVariant) -> impl Future<Output = Result<Option<DateTime<Utc>>, RepoError<TypeConversionError>>> + Send;
 }
@@ -93,8 +112,8 @@ pub struct UsersPostgres {
 }
 
 impl Users for UsersPostgres {
-    #[tracing::instrument(skip(self), fields(user_id = %id))]
-    async fn get(&self, id: UserId) -> Result<Option<SavedUser>, RepoError<TypeConversionError>> {
+    #[tracing::instrument(skip(self), fields(user_id = %id, service_id = ?service_id))]
+    async fn get(&self, id: UserId, service_id: Option<i32>) -> Result<Option<SavedUser>, RepoError<TypeConversionError>> {
         let result = match id {
             UserId::Internal(id) => {
                 tracing::debug!(id, "Fetching user by internal ID");
@@ -102,10 +121,12 @@ impl Users for UsersPostgres {
             }
             UserId::External(external_id) => {
                 tracing::debug!(external_id, "Fetching user by external ID");
+                // TODO(#24 cleanup): make `service_id` mandatory once every consumer sends its token
                 sqlx::query_as!(UserInternal,
                     "SELECT id, name, language_code, location, premium_till FROM Users u
                     JOIN User_Service_Mappings usm ON u.id = usm.user_id
-                    WHERE external_id = $1", external_id)
+                    WHERE external_id = $1 AND ($2::int IS NULL OR usm.service_id = $2)
+                    ORDER BY u.id LIMIT 1", external_id, service_id)
                 .fetch_optional(&self.pool)
                 .await
             }
@@ -126,8 +147,8 @@ impl Users for UsersPostgres {
         }
     }
 
-    #[tracing::instrument(skip(self), fields(ids_count = ids.len()))]
-    async fn get_many(&self, ids: Vec<UserId>) -> Result<HashMap<UserId, SavedUser>, RepoError<TypeConversionError>> {
+    #[tracing::instrument(skip(self), fields(ids_count = ids.len(), service_id = ?service_id))]
+    async fn get_many(&self, ids: Vec<UserId>, service_id: Option<i32>) -> Result<HashMap<UserId, SavedUser>, RepoError<TypeConversionError>> {
         let (internal, external): (Vec<UserId>, Vec<UserId>) = ids.into_iter()
             .partition(|id| matches!(id, UserId::Internal(_)));
         let internal_ids: Vec<i64> = internal.into_iter().map(UserId::value).collect();
@@ -157,7 +178,8 @@ impl Users for UsersPostgres {
                 "SELECT DISTINCT usm.external_id, u.id, u.name, u.language_code, u.location, u.premium_till
                 FROM Users u
                 JOIN User_Service_Mappings usm ON u.id = usm.user_id
-                WHERE usm.external_id = ANY($1)", &external_ids)
+                WHERE usm.external_id = ANY($1) AND ($2::int IS NULL OR usm.service_id = $2)",
+                &external_ids, service_id)
             .fetch_all(&self.pool)
             .await?
             .into_iter()
@@ -226,20 +248,44 @@ impl Users for UsersPostgres {
         Ok(user_id)
     }
 
-    #[tracing::instrument(skip(self), fields(service_id = %service_id, external_id = %external_id))]
-    async fn get_user_id(&self, service_id: i32, external_id: i64) -> Result<Option<i64>, RepoError<TypeConversionError>> {
-        tracing::debug!("Querying user ID by service and external ID");
-        let result = sqlx::query_scalar!("SELECT user_id FROM User_Service_Mappings
-                WHERE service_id = $1 AND external_id = $2",
-                service_id, external_id)
+    #[tracing::instrument(skip(self), fields(service_id = %service.id, service_type = ?service.service_type, external_id = %external_id))]
+    async fn find_in_id_space(&self, service: ServiceRef, external_id: i64) -> Result<Option<UserLink>, RepoError<TypeConversionError>> {
+        let link = sqlx::query_as!(UserLink,
+                r#"SELECT usm.user_id, bool_or(usm.service_id = $2) AS "linked!"
+                FROM User_Service_Mappings usm
+                JOIN Services s ON s.id = usm.service_id
+                WHERE usm.external_id = $1 AND (usm.service_id = $2 OR ($3 AND s.type = 'telegram-bot'))
+                GROUP BY usm.user_id
+                ORDER BY usm.user_id
+                LIMIT 1"#,
+                external_id, service.id, shares_telegram_ids(service.service_type))
             .fetch_optional(&self.pool)
             .await?;
-        if let Some(user_id) = result {
-            tracing::debug!(user_id, "Found user ID");
-        } else {
-            tracing::debug!("No user ID found");
-        }
-        Ok(result)
+        tracing::debug!(?link, "Looked up the user in the id space");
+        Ok(link)
+    }
+
+    #[tracing::instrument(skip(self, consent_info), fields(user_id = %user_id, service_id = %service_id, external_id = %external_id))]
+    async fn link_service(&self, user_id: i64, service_id: i32, external_id: i64, consent_info: Option<serde_json::Value>) -> Result<(), RepoError<TypeConversionError>> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query!(
+            "INSERT INTO User_Service_Mappings (user_id, service_id, external_id)
+             VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+            user_id, service_id, external_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query!(
+            "INSERT INTO Consents (uid, service_id, info)
+             VALUES ($1, $2, COALESCE($3, (
+                 SELECT jsonb_build_object('inherited_from_service_id', c.service_id) FROM Consents c
+                 WHERE c.uid = $1 ORDER BY c.obtained_at LIMIT 1)))
+             ON CONFLICT (uid, service_id) DO NOTHING",
+            user_id, service_id, consent_info)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        tracing::info!(inherited_consent = consent_info.is_none(), "User linked to the service");
+        Ok(())
     }
 
     #[tracing::instrument(skip(self), fields(user_id = %user_id, update_target = ?target))]

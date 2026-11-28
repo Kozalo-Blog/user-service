@@ -2,73 +2,117 @@ use std::str::FromStr;
 use std::sync::Arc;
 use axum::{Extension, Json};
 use axum::extract::{Path, Query};
+use axum::http::HeaderMap;
 use axum::routing::{get, patch, post};
 use axum_route_error::RouteError;
 use axum::http::StatusCode;
-use crate::dto::{Code, Location, RegistrationResponse, RegistrationStatus};
+use crate::context::AppContext;
+use crate::dto::{Code, Location, RegistrationResponse, RegistrationStatus, Service, ServiceRef};
+use crate::metrics::Interface;
 use crate::rest::error::RestErrorExt;
-use crate::repo;
+use crate::{repo, usecases};
 use crate::repo::users::{UpdateTarget, UserId, Users};
 use crate::repo::services::Services;
-use crate::rest::{SearchParams, PremiumActivationResult, PremiumVariantRest, RegistrationRequest, RestError, Success, UserView};
+use crate::rest::auth::{authenticate_layer, AuthState, Caller};
+use crate::rest::{SearchParams, PremiumActivationResult, PremiumVariantRest, RegistrationRequest, RestError, ServiceRegistrationResult, Success, UserView};
+use crate::tenants::TENANT_KEY_HEADER;
+use crate::usecases::{RegistrationError, ServiceRegistrationError};
 
 /// JSON response group names for `GET /search` — users looked up by internal vs external id.
 const BY_ID_GROUP: &str = "users_by_id";
 const BY_EXTERNAL_ID_GROUP: &str = "users_by_external_id";
 
-pub fn router<U, S>(repos: Arc<repo::Repositories<U, S>>) -> axum::Router
+/// Routes of `/user`: every call is authenticated by the service token.
+pub fn router<U, S>(repos: Arc<repo::Repositories<U, S>>, ctx: AppContext) -> axum::Router
 where
     U: Users + Send + Sync + 'static,
     S: Services + Send + Sync + 'static,
 {
+    let auth_state = AuthState { repos: repos.clone(), ctx };
     axum::Router::new()
         .route("/{id}", get(get_user::<U, S>))
         .route("/external/{external_id}", get(get_external_user::<U, S>))
+        .route("/external/{external_id}/activate", post(activate_service::<U, S>))
         .route("/search", get(search_users::<U, S>))
         .route("/external", post(register_user::<U, S>))
         .route("/{id}/language/{code}", patch(update_language::<U, S>))
         .route("/{id}/location/", patch(update_location::<U, S>))
         .route("/{id}/premium/activate/{variant}", post(activate_premium::<U, S>))
+        .route_layer(axum::middleware::from_fn_with_state(auth_state, authenticate_layer::<U, S>))
         .layer(Extension(repos))
 }
 
-#[tracing::instrument(skip(repos), fields(user_id = %id))]
-async fn get_user<U, S>(
-    Extension(repos): Extension<Arc<repo::Repositories<U, S>>>,
-    Path(id): Path<i64>,
-) -> Result<Json<UserView>, RouteError>
+/// Routes of `/service`: registration of services by tenants.
+pub fn service_router<U, S>(repos: Arc<repo::Repositories<U, S>>, ctx: AppContext) -> axum::Router
 where
-    U: Users,
-    S: Services,
+    U: Users + Send + Sync + 'static,
+    S: Services + Send + Sync + 'static,
 {
-    get_user_impl(repos, UserId::Internal(id)).await
+    axum::Router::new()
+        .route("/", post(register_service::<U, S>))
+        .layer(Extension(repos))
+        .layer(Extension(ctx))
 }
 
-#[tracing::instrument(skip(repos), fields(external_id = %id))]
-async fn get_external_user<U, S>(
+#[tracing::instrument(skip(repos, caller), fields(user_id = %id))]
+async fn get_user<U, S>(
     Extension(repos): Extension<Arc<repo::Repositories<U, S>>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<i64>,
 ) -> Result<Json<UserView>, RouteError>
 where
     U: Users,
     S: Services,
 {
-    get_user_impl(repos, UserId::External(id)).await
+    get_user_impl(repos, caller, UserId::Internal(id)).await
+}
+
+#[tracing::instrument(skip(repos, caller), fields(external_id = %id))]
+async fn get_external_user<U, S>(
+    Extension(repos): Extension<Arc<repo::Repositories<U, S>>>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<i64>,
+) -> Result<Json<UserView>, RouteError>
+where
+    U: Users,
+    S: Services,
+{
+    get_user_impl(repos, caller, UserId::External(id)).await
 }
 
 async fn get_user_impl<U, S>(
     repos: Arc<repo::Repositories<U, S>>,
+    Caller(caller): Caller,
     id: UserId,
 ) -> Result<Json<UserView>, RouteError>
 where
     U: Users,
     S: Services,
 {
-    let user = repos.users.get(id)
+    let user = repos.users.get(id, caller.map(|c| c.id))
         .await?
         .ok_or(RouteError::new_not_found())?
         .into();
     Ok(Json(user))
+}
+
+#[tracing::instrument(skip(repos, caller), fields(external_id = %external_id))]
+async fn activate_service<U, S>(
+    Extension(repos): Extension<Arc<repo::Repositories<U, S>>>,
+    Extension(Caller(caller)): Extension<Caller>,
+    Path(external_id): Path<i64>,
+) -> Result<Json<UserView>, RouteError<RestError>>
+where
+    U: Users,
+    S: Services,
+{
+    let caller = caller.ok_or_else(|| RouteError::new_unauthorized()
+        .set_error_data(RestError::new("this call requires the service token")))?;
+    let user = usecases::activate_service(&repos, &caller, external_id).await
+        .log_route_error("Failed to activate the service")?
+        .ok_or_else(|| RouteError::new_not_found()
+            .set_error_data(RestError::new("the user is not registered with any service of this kind")))?;
+    Ok(Json(user.into()))
 }
 
 /// A user serialized to JSON, tagged with the [`UserId`] it was requested under.
@@ -84,9 +128,10 @@ fn parse_ids(raw: &Option<String>) -> Result<Vec<i64>, std::num::ParseIntError> 
         .collect()
 }
 
-#[tracing::instrument(skip(repos, params), fields(id = ?params.id, external_id = ?params.external_id))]
+#[tracing::instrument(skip(repos, caller, params), fields(id = ?params.id, external_id = ?params.external_id))]
 async fn search_users<U, S>(
     Extension(repos): Extension<Arc<repo::Repositories<U, S>>>,
+    Extension(Caller(caller)): Extension<Caller>,
     Query(params): Query<SearchParams>,
 ) -> Result<Json<serde_json::Value>, RouteError<RestError>>
 where
@@ -109,7 +154,7 @@ where
             .map(String::from)
             .collect());
 
-    let users = repos.users.get_many(ids).await
+    let users = repos.users.get_many(ids, caller.map(|c| c.id)).await
         .log_route_error("Failed to fetch users")?;
 
     // Split the results into two id-keyed objects: { "internal": {..}, "external": {..} }.
@@ -162,37 +207,70 @@ fn project_value(value: &mut serde_json::Value, paths: &[String]) {
     });
 }
 
-#[tracing::instrument(skip(repos, req), fields(external_id = %req.user.external_id, service_type = ?req.service.service_type))]
+#[tracing::instrument(skip(repos, caller, req), fields(external_id = %req.user.external_id))]
 async fn register_user<U, S>(
     Extension(repos): Extension<Arc<repo::Repositories<U, S>>>,
+    Extension(Caller(caller)): Extension<Caller>,
     Json(req): Json<RegistrationRequest>,
 ) -> Result<(StatusCode, Json<RegistrationResponse>), RouteError<RestError>>
 where
     U: Users,
     S: Services,
 {
-    let maybe_service = repos.services.get_id(&req.service).await
-        .log_route_error("Failed to get service ID")?;
-    let service_id = match maybe_service {
-        Some(id) => id,
-        None => repos.services.create(req.service.service_type, &req.service.name).await?
+    let service = match (&caller, req.service) {
+        (Some(identity), _) => ServiceRef::from(identity),
+        // TODO(#24 cleanup): require the token and drop the `service` field
+        (None, Some(service)) => usecases::legacy_service_ref(&repos, &service).await
+            .log_route_error("Failed to get the service")?,
+        (None, None) => return Err(RouteError::new_bad_request()
+            .set_error_data(RestError::new("either the service token or the 'service' field is required"))),
     };
 
-    let user_id = repos.users.get_user_id(service_id, req.user.external_id).await
-        .log_route_error("Failed to get user ID")?;
-    let status = match user_id {
-        Some(id) => {
-            tracing::info!(user_id = %id, "User already registered");
-            (StatusCode::FOUND, RegistrationStatus::AlreadyPresent.with_id(id))
-        }
-        None => {
-            let id = repos.users.register(req.user, service_id, req.consent_info).await
-                .log_route_error("Failed to register user")?;
-            tracing::info!(user_id = %id, "User registered successfully");
-            (StatusCode::CREATED, RegistrationStatus::Created.with_id(id))
-        }
+    let response = match usecases::register_user(&repos, service, req.user, req.consent_info).await {
+        Ok(response) => response,
+        Err(e @ RegistrationError::MissingConsent) => return Err(e).log_route_warn("Invalid registration request"),
+        Err(RegistrationError::Repo(e)) => return Err(e).log_route_error("Failed to register user"),
     };
-    Ok((status.0, Json(status.1)))
+    let status = match response.status {
+        RegistrationStatus::Created => StatusCode::CREATED,
+        RegistrationStatus::AlreadyPresent => StatusCode::FOUND,
+    };
+    Ok((status, Json(response)))
+}
+
+#[tracing::instrument(skip(repos, ctx, headers, service), fields(service_name = %service.name, service_type = ?service.service_type))]
+async fn register_service<U, S>(
+    Extension(repos): Extension<Arc<repo::Repositories<U, S>>>,
+    Extension(ctx): Extension<AppContext>,
+    headers: HeaderMap,
+    Json(service): Json<Service>,
+) -> Result<Json<ServiceRegistrationResult>, RouteError<RestError>>
+where
+    U: Users,
+    S: Services,
+{
+    let tenant_key = headers.get(TENANT_KEY_HEADER)
+        .and_then(|value| value.to_str().ok());
+    let result = usecases::register_service(&repos, &ctx.tenants, tenant_key, &service).await
+        .map(|token| Json(ServiceRegistrationResult { token }))
+        .map_err(|e| {
+            let route_error = match &e {
+                ServiceRegistrationError::UnknownTenant => {
+                    ctx.metrics.record_auth_failure(Interface::Rest, "bad_tenant_key");
+                    RouteError::new_unauthorized()
+                }
+                ServiceRegistrationError::Forbidden => {
+                    ctx.metrics.record_auth_failure(Interface::Rest, "forbidden");
+                    RouteError::new_forbidden()
+                }
+                ServiceRegistrationError::Repo(_) => RouteError::new_internal_server(),
+            };
+            tracing::warn!(error = %e, "Service registration failed");
+            route_error.set_error_data(RestError::from(e))
+        });
+    let code = result.as_ref().map_or_else(|e| e.status_code(), |_| StatusCode::OK);
+    ctx.metrics.record_request(Interface::Rest, "POST /api/rest/v1/service", None, code.as_str());
+    result
 }
 
 #[tracing::instrument(skip(repos), fields(user_id = %id, language_code = %code))]

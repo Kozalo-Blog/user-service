@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO Consents (uid, service_id, info)\n             VALUES ($1, $2, COALESCE($3, (\n                 SELECT jsonb_build_object('inherited_from_service_id', c.service_id) FROM Consents c\n                 WHERE c.uid = $1 ORDER BY c.obtained_at LIMIT 1)))\n             ON CONFLICT (uid, service_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cf236c5f11fdd69d3b9625775990d27d8ddff62d826e567334f9e0513431fef3"
+}

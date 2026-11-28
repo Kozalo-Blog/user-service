@@ -15,6 +15,10 @@ use crate::dto::{Code, ExternalUser, SavedUser, Service, ServiceType};
 use crate::repo::test::mocks::{mock_repositories, ServicesMock, CtorWithData, UsersMock, ExternalId, MockRepositories};
 use crate::repo::test::otel::setup_otel_test;
 use crate::{repo, rest};
+use crate::auth::AuthConfig;
+use crate::context::AppContext;
+use crate::metrics::Metrics;
+use crate::tenants::Tenants;
 use crate::repo::users::{UserId, Users};
 use crate::repo::services::Services;
 
@@ -35,7 +39,7 @@ impl UserServiceClient {
         S: Services + Send + Sync + 'static,
     {
         Self {
-            router: rest::router(Arc::new(repos)),
+            router: rest::router(Arc::new(repos), AppContext::default()),
         }
     }
 }
@@ -291,6 +295,65 @@ async fn test_search() -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn call(router: &axum::Router, method: http::Method, uri: &str, headers: &[(&str, &str)], body: Option<serde_json::Value>) -> anyhow::Result<Response> {
+    let request = headers.iter()
+        .fold(Request::builder().method(method).uri(uri), |builder, (name, value)| builder.header(*name, *value))
+        .header(http::header::CONTENT_TYPE, mime::APPLICATION_JSON.as_ref())
+        .body(body.map(|b| Body::from(b.to_string())).unwrap_or_else(Body::empty))?;
+    Ok(router.clone().oneshot(request).await?)
+}
+
+#[tokio::test]
+async fn test_service_auth() -> anyhow::Result<()> {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    let repos = Arc::new(mock_repositories());
+    let metrics = Metrics::default();
+    let ctx = AppContext {
+        auth: AuthConfig { required: true },
+        tenants: Arc::new(Tenants::single("kozalo", "tenant-key")),
+        metrics: metrics.clone(),
+    };
+    let services = rest::service_router(repos.clone(), ctx.clone());
+    let users = rest::router(repos, ctx);
+    let bot = |name: &str| json!({"name": name, "type": "telegram-bot"});
+
+    // registration of services needs a tenant key
+    let response = call(&services, http::Method::POST, "/", &[], Some(bot("FirstBot"))).await?;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let mut tokens = Vec::new();
+    for name in ["FirstBot", "SecondBot"] {
+        let response = call(&services, http::Method::POST, "/", &[("x-tenant-key", "tenant-key")], Some(bot(name))).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let token = to_json_value(response).await?["token"].as_str().expect("token must be").to_owned();
+        tokens.push(format!("Bearer {token}"));
+    }
+    let (first, second) = (tokens[0].as_str(), tokens[1].as_str());
+
+    // without a valid token, nothing works
+    let response = call(&users, http::Method::GET, "/external/42", &[], None).await?;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let response = call(&users, http::Method::GET, "/external/42", &[("authorization", "Bearer forged")], None).await?;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    // the first bot registers the user; the second one links itself with `activate`
+    let registration = json!({"user": {"external_id": 42}, "consent_info": {"test": true}});
+    let response = call(&users, http::Method::POST, "/external", &[("authorization", first)], Some(registration)).await?;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let response = call(&users, http::Method::GET, "/external/42", &[("authorization", second)], None).await?;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = call(&users, http::Method::POST, "/external/42/activate", &[("authorization", second)], None).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(to_json_value(response).await?["id"], 1);
+    let response = call(&users, http::Method::GET, "/external/42", &[("authorization", second)], None).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = call(&users, http::Method::POST, "/external/43/activate", &[("authorization", second)], None).await?;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    assert_eq!(metrics.requests_count("SecondBot", "GET /external/{external_id}"), 2);
+    assert_eq!(metrics.requests_count("FirstBot", "POST /external"), 1);
+    Ok(())
+}
+
 async fn to_json_value<T>(response: http::Response<T>) -> anyhow::Result<serde_json::Value>
 where
     T: HttpBody,
@@ -348,7 +411,7 @@ async fn test_span_hierarchy() -> anyhow::Result<()> {
     let _guard = set_default(subscriber);
 
     let repos = Arc::new(mock_repositories());
-    let app = rest::router(repos)
+    let app = rest::router(repos, AppContext::default())
         .layer(OtelInResponseLayer)
         .layer(OtelAxumLayer::default());
 

@@ -1,4 +1,5 @@
 use tonic::Status;
+use crate::auth::AuthError;
 
 /// Extension trait for converting Results into gRPC Status with automatic tracing
 pub trait IntoStatusExt<T> {
@@ -9,12 +10,27 @@ pub trait IntoStatusExt<T> {
     fn into_invalid_argument(self) -> Result<T, Status>;
 }
 
+/// Status::internal with error-level logging
+pub fn internal_status(e: impl std::fmt::Display) -> Status {
+    tracing::error!(error = %e, "Internal error");
+    Status::internal(e.to_string())
+}
+
+impl From<AuthError> for Status {
+    fn from(e: AuthError) -> Self {
+        match e {
+            AuthError::Internal(_) => internal_status(e),
+            _ => {
+                tracing::warn!(error = %e, "Unauthenticated call");
+                Status::unauthenticated(e.to_string())
+            }
+        }
+    }
+}
+
 impl<T, E: std::fmt::Display> IntoStatusExt<T> for Result<T, E> {
     fn into_status(self) -> Result<T, Status> {
-        self.map_err(|e| {
-            tracing::error!(error = %e, "Internal error");
-            Status::internal(e.to_string())
-        })
+        self.map_err(internal_status)
     }
 
     fn into_invalid_argument(self) -> Result<T, Status> {

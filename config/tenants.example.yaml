@@ -1,0 +1,7 @@
+# Tenants allowed to register services (see docs/migration-24.md).
+# Store the SHA-256 hash of each key, never the key itself:
+#   KEY=$(openssl rand -base64 32); echo "$KEY"; echo -n "$KEY" | sha256sum
+# Copy this file to config/tenants.yaml and put your hashes there.
+tenants:
+  - id: kozalo
+    key_sha256: "0000000000000000000000000000000000000000000000000000000000000000"

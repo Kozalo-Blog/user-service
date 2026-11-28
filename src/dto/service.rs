@@ -19,3 +19,38 @@ pub struct Service {
     #[serde(alias = "type")]
     pub service_type: ServiceType,
 }
+
+/// A service that authenticated itself with its token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceIdentity {
+    pub id: i32,
+    pub name: String,
+    pub service_type: ServiceType,
+    pub tenant_id: String,
+}
+
+/// Just enough to decide which users a service can see: its own id and the id space of its type.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct ServiceRef {
+    pub id: i32,
+    pub service_type: ServiceType,
+}
+
+impl From<&ServiceIdentity> for ServiceRef {
+    fn from(value: &ServiceIdentity) -> Self {
+        Self { id: value.id, service_type: value.service_type }
+    }
+}
+
+/// Outcome of `registerService`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceRegistration {
+    /// A new service was created.
+    Created,
+    /// An existing service without an owner (registered before #24) was claimed by the tenant.
+    Claimed,
+    /// The owning tenant re-registered its service: the old token no longer works.
+    Rotated,
+    /// The service belongs to another tenant.
+    Forbidden,
+}
