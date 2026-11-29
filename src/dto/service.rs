@@ -12,12 +12,10 @@ pub enum ServiceType {
     Website,
     /// Deprecated in favour of the specific application types: see [`ServiceType::is_deprecated`].
     Application,
-    AndroidApplication,
-    #[sqlx(rename = "ios-application")]
-    #[serde(rename = "ios-application")]
-    IosApplication,
-    DesktopApplication,
-    Backend,
+    ApplicationAndroid,
+    ApplicationIos,
+    ApplicationDesktop,
+    ApplicationBackend,
 }
 
 impl ServiceType {

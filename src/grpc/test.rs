@@ -210,7 +210,7 @@ async fn test_service_auth() -> anyhow::Result<()> {
         let resp = client.register_service(with_metadata(service, "x-tenant-key", TENANT_KEY)?).await;
         assert_eq!(resp.err().map(|s| s.code()), Some(Code::InvalidArgument), "{kind:?}");
     }
-    for kind in [ServiceType::AndroidApplication, ServiceType::IosApplication, ServiceType::DesktopApplication, ServiceType::Backend] {
+    for kind in [ServiceType::ApplicationAndroid, ServiceType::ApplicationIos, ServiceType::ApplicationDesktop, ServiceType::ApplicationBackend] {
         let service = Service { name: format!("{kind:?}"), kind: kind as i32 };
         client.register_service(with_metadata(service, "x-tenant-key", TENANT_KEY)?).await?;
     }

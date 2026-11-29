@@ -52,10 +52,10 @@ curl -X POST -H "X-Tenant-Key: $TENANT_KEY" -H "Content-Type: application/json" 
   |------------------------------------|-----------------------|
   | `SERVICE_TYPE_TELEGRAM_BOT`        | `telegram-bot`        |
   | `SERVICE_TYPE_WEBSITE`             | `website`             |
-  | `SERVICE_TYPE_ANDROID_APPLICATION` | `android-application` |
-  | `SERVICE_TYPE_IOS_APPLICATION`     | `ios-application`     |
-  | `SERVICE_TYPE_DESKTOP_APPLICATION` | `desktop-application` |
-  | `SERVICE_TYPE_BACKEND`             | `backend`             |
+  | `SERVICE_TYPE_APPLICATION_ANDROID` | `application-android` |
+  | `SERVICE_TYPE_APPLICATION_IOS`     | `application-ios`     |
+  | `SERVICE_TYPE_APPLICATION_DESKTOP` | `application-desktop` |
+  | `SERVICE_TYPE_APPLICATION_BACKEND` | `application-backend` |
 
   `SERVICE_TYPE_TELEGRAM_CHANNEL` and `SERVICE_TYPE_APPLICATION` are deprecated: existing services of these types keep
   working, but `registerService` refuses to create new ones (`INVALID_ARGUMENT` / `400`). Only Telegram bots share

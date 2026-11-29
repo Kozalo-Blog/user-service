@@ -35,8 +35,8 @@ async fn test_all_service_types_are_stored() -> anyhow::Result<()> {
     let services = repo::ServicesPostgres::new(db);
 
     for service_type in [ServiceType::TelegramBot, ServiceType::TelegramChannel, ServiceType::Website,
-                         ServiceType::Application, ServiceType::AndroidApplication, ServiceType::IosApplication,
-                         ServiceType::DesktopApplication, ServiceType::Backend] {
+                         ServiceType::Application, ServiceType::ApplicationAndroid, ServiceType::ApplicationIos,
+                         ServiceType::ApplicationDesktop, ServiceType::ApplicationBackend] {
         let name = format!("{service_type:?}");
         let id = services.create(service_type, &name).await?;
         let service = Service { name, service_type };

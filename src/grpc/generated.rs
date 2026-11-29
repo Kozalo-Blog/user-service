@@ -94,10 +94,10 @@ impl TryInto<dto::ServiceType> for ServiceType {
             ServiceType::TelegramChannel => Ok(dto::ServiceType::TelegramChannel),
             ServiceType::Website => Ok(dto::ServiceType::Website),
             ServiceType::Application => Ok(dto::ServiceType::Application),
-            ServiceType::AndroidApplication => Ok(dto::ServiceType::AndroidApplication),
-            ServiceType::IosApplication => Ok(dto::ServiceType::IosApplication),
-            ServiceType::DesktopApplication => Ok(dto::ServiceType::DesktopApplication),
-            ServiceType::Backend => Ok(dto::ServiceType::Backend),
+            ServiceType::ApplicationAndroid => Ok(dto::ServiceType::ApplicationAndroid),
+            ServiceType::ApplicationIos => Ok(dto::ServiceType::ApplicationIos),
+            ServiceType::ApplicationDesktop => Ok(dto::ServiceType::ApplicationDesktop),
+            ServiceType::ApplicationBackend => Ok(dto::ServiceType::ApplicationBackend),
         }
     }
 }

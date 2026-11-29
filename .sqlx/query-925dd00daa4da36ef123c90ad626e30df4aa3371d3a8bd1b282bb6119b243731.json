@@ -27,10 +27,10 @@
                 "telegram-channel",
                 "website",
                 "application",
-                "android-application",
-                "ios-application",
-                "desktop-application",
-                "backend"
+                "application-android",
+                "application-ios",
+                "application-desktop",
+                "application-backend"
               ]
             }
           }
