@@ -84,6 +84,8 @@ See `docs/migration-24.md` for the consumer side.
   or `None` for a call without a token while `AUTH_REQUIRED` is off.
 - gRPC handlers call `self.authenticate()` and wrap the result in `self.observe()`. REST uses the `authenticate_layer` middleware.
 - Tokens are issued by `registerService` to tenants from `TENANTS_FILE`. Only SHA-256 hashes are stored.
+- Privileged calls check a tenant permission (`tenants::Permission`) with `AppContext::authorize`, which also requires
+  the token regardless of `AUTH_REQUIRED`. `activatePremium` needs `activate_premium`.
 - Telegram bots share one external-id space (`shares_telegram_ids` in `repo/users.rs`). Other service types have per-service spaces.
 - Legacy paths for unauthenticated callers are marked with `TODO(#31)`.
 

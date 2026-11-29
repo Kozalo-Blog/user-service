@@ -5,3 +5,6 @@
 tenants:
   - id: kozalo
     key_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    # optional: calls only some tenants may make
+    #   activate_premium: activatePremium (the premium is shared by all the bots)
+    permissions: [activate_premium]

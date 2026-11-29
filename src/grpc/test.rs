@@ -13,7 +13,7 @@ use crate::auth::AuthConfig;
 use crate::context::AppContext;
 use crate::grpc::generated::{ActivatePremiumRequest, ActivateServiceRequest, ExternalUser, GetUsersRequest, GetUserRequest, Location, PremiumVariant, RegistrationRequest, RegistrationStatus, Service, ServiceType, UpdateUserRequest};
 use crate::metrics::Metrics;
-use crate::tenants::Tenants;
+use crate::tenants::{Permission, Tenants};
 use crate::grpc::generated::update_user_request::Target;
 use crate::grpc::generated::user_service_client::UserServiceClient;
 use crate::grpc::generated::user_service_server::{UserService, UserServiceServer};
@@ -26,8 +26,9 @@ use crate::repo::services::Services;
 
 #[tokio::test]
 async fn test_all() -> anyhow::Result<()> {
-    let addr = start_test_server(mock_repositories(), AppContext::default()).await?;
+    let addr = start_test_server(mock_repositories(), premium_ctx()).await?;
     let mut client = UserServiceClient::connect(format!("http://{}", addr)).await?;
+    let premium_token = register_premium_service(&mut client).await?;
 
     let (ext_id, username, service_name) = (12345, "SadBot".to_owned(), "SadFavBot".to_owned());
     let get_req_by_internal_id = GetUserRequest {
@@ -73,10 +74,14 @@ async fn test_all() -> anyhow::Result<()> {
 
     let month_later = Utc::now().with_nanosecond(0).unwrap()
         .checked_add_months(Months::new(1)).unwrap();
-    let resp = client.activate_premium(ActivatePremiumRequest {
+    let premium_req = ActivatePremiumRequest {
         id: 1,
         variant: PremiumVariant::Month as i32,
-    }).await?.into_inner();
+    };
+    // granting premium needs a token, even while tokens are optional for the other calls
+    let resp = client.activate_premium(premium_req).await;
+    assert_eq!(resp.err().map(|s| s.code()), Some(Code::Unauthenticated));
+    let resp = client.activate_premium(with_token(premium_req, &premium_token)?).await?.into_inner();
     let till: SystemTime = resp.active_till
         .ok_or(anyhow!("active_till must be present in the response"))?
         .try_into()?;
@@ -126,8 +131,9 @@ async fn test_all() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn invalid_arguments() -> anyhow::Result<()> {
-    let addr = start_test_server(mock_repositories(), AppContext::default()).await?;
+    let addr = start_test_server(mock_repositories(), premium_ctx()).await?;
     let mut client = UserServiceClient::connect(format!("http://{}", addr)).await?;
+    let premium_token = register_premium_service(&mut client).await?;
 
     let resp = client.update(UpdateUserRequest {
         id: 1,
@@ -135,16 +141,30 @@ async fn invalid_arguments() -> anyhow::Result<()> {
     }).await;
     assert_eq!(resp.err().map(|status| status.code()), Some(Code::InvalidArgument));
 
-    let resp = client.activate_premium(ActivatePremiumRequest {
+    let resp = client.activate_premium(with_token(ActivatePremiumRequest {
         id: 1,
         variant: 0,
-    }).await;
+    }, &premium_token)?).await;
     assert_eq!(resp.err().map(|status| status.code()), Some(Code::InvalidArgument));
 
     Ok(())
 }
 
 const TENANT_KEY: &str = "tenant-key";
+
+/// The only tenant may grant premium; tokens are optional.
+fn premium_ctx() -> AppContext {
+    AppContext {
+        tenants: Arc::new(Tenants::single("kozalo", TENANT_KEY, &[Permission::ActivatePremium])),
+        ..AppContext::default()
+    }
+}
+
+async fn register_premium_service(client: &mut UserServiceClient<Channel>) -> anyhow::Result<String> {
+    let token = client.register_service(with_metadata(bot("PremiumBot"), "x-tenant-key", TENANT_KEY)?).await?
+        .into_inner().token;
+    Ok(token)
+}
 
 fn bot(name: &str) -> Service {
     Service { name: name.to_owned(), kind: ServiceType::TelegramBot as i32 }
@@ -167,7 +187,7 @@ async fn test_service_auth() -> anyhow::Result<()> {
     let metrics = Metrics::default();
     let ctx = AppContext {
         auth: AuthConfig { required: true },
-        tenants: Arc::new(Tenants::single("kozalo", TENANT_KEY)),
+        tenants: Arc::new(Tenants::single("kozalo", TENANT_KEY, &[])),
         metrics: metrics.clone(),
     };
     let addr = start_test_server(mock_repositories(), ctx).await?;
@@ -218,6 +238,11 @@ async fn test_service_auth() -> anyhow::Result<()> {
     let user = client.get(with_token(get_req(), &second_token)?).await?.into_inner();
     assert_eq!(user.id, 1);
 
+    // the tenant has no permission to grant premium
+    let premium_req = ActivatePremiumRequest { id: 1, variant: PremiumVariant::Month as i32 };
+    let resp = client.activate_premium(with_token(premium_req, &first_token)?).await;
+    assert_eq!(resp.err().map(|s| s.code()), Some(Code::PermissionDenied));
+
     // nobody knows the user 43 yet
     let resp = client.activate_service(with_token(ActivateServiceRequest { external_id: 43 }, &second_token)?).await;
     assert_eq!(resp.err().map(|s| s.code()), Some(Code::NotFound));
@@ -232,7 +257,7 @@ async fn test_service_auth() -> anyhow::Result<()> {
 #[tokio::test]
 async fn test_registration_with_another_bot() -> anyhow::Result<()> {
     let ctx = AppContext {
-        tenants: Arc::new(Tenants::single("kozalo", TENANT_KEY)),
+        tenants: Arc::new(Tenants::single("kozalo", TENANT_KEY, &[])),
         ..AppContext::default()
     };
     let addr = start_test_server(mock_repositories(), ctx).await?;

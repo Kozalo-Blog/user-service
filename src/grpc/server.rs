@@ -4,7 +4,7 @@ use autometrics::autometrics;
 use derive_more::Constructor;
 use tonic::{Request, Response, Status};
 use crate::auth::{authenticate, AUTHORIZATION_HEADER};
-use crate::context::AppContext;
+use crate::context::{AppContext, AuthorizationError};
 use crate::grpc::generated::user_service_server::UserService;
 use crate::grpc::generated::{ActivatePremiumRequest, ActivatePremiumResponse, ActivateServiceRequest, GetUsersRequest, GetUsersResponse, GetUserRequest, PremiumVariant, RegistrationRequest, RegistrationResponse, Service, ServiceRegistrationResponse, ServiceType, UpdateUserRequest, User};
 use crate::grpc::generated::project_user;
@@ -15,7 +15,7 @@ use crate::metrics::Interface;
 use crate::repo::users::{UserId, Users};
 use crate::repo::services::Services;
 use crate::grpc::error::{internal_status, IntoStatusExt, IntoStatusOptionExt};
-use crate::tenants::TENANT_KEY_HEADER;
+use crate::tenants::{Permission, TENANT_KEY_HEADER};
 use crate::usecases::{RegistrationError, ServiceRegistrationError};
 
 #[derive(Constructor)]
@@ -127,7 +127,9 @@ impl<U: Users, S: Services> GrpcServer<U, S> {
         Ok(())
     }
 
-    async fn activate_premium_impl(&self, req: ActivatePremiumRequest) -> Result<ActivatePremiumResponse, Status> {
+    async fn activate_premium_impl(&self, caller: &Caller, req: ActivatePremiumRequest) -> Result<ActivatePremiumResponse, Status> {
+        self.ctx.authorize(Interface::Grpc, caller.as_ref(), Permission::ActivatePremium)
+            .map_err(authorization_status)?;
         let grpc_variant = PremiumVariant::try_from(req.variant)
             .into_invalid_argument()?;
         let variant = grpc_variant.try_into()
@@ -180,6 +182,13 @@ impl<U: Users, S: Services> GrpcServer<U, S> {
                 ServiceRegistrationError::Repo(e) => internal_status(e),
             })?;
         Ok(ServiceRegistrationResponse { token })
+    }
+}
+
+fn authorization_status(e: AuthorizationError) -> Status {
+    match e {
+        AuthorizationError::Unauthenticated => Status::unauthenticated(e.to_string()),
+        AuthorizationError::Forbidden(_) => Status::permission_denied(e.to_string()),
     }
 }
 
@@ -237,7 +246,7 @@ where
     #[autometrics]
     async fn activate_premium(&self, request: Request<ActivatePremiumRequest>) -> Result<Response<ActivatePremiumResponse>, Status> {
         let caller = self.authenticate(&request).await?;
-        let result = self.activate_premium_impl(request.into_inner()).await;
+        let result = self.activate_premium_impl(&caller, request.into_inner()).await;
         self.observe("activatePremium", &caller, result).map(Response::new)
     }
 

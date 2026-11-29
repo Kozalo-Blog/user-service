@@ -18,13 +18,16 @@ use crate::{repo, rest};
 use crate::auth::AuthConfig;
 use crate::context::AppContext;
 use crate::metrics::Metrics;
-use crate::tenants::Tenants;
+use crate::tenants::{Permission, Tenants};
 use crate::repo::users::{UserId, Users};
 use crate::repo::services::Services;
 
 struct UserServiceClient {
     router: axum::Router,
+    services: axum::Router,
 }
+
+const PREMIUM_TENANT_KEY: &str = "premium-tenant-key";
 
 impl Default for UserServiceClient {
     fn default() -> Self {
@@ -38,8 +41,15 @@ impl UserServiceClient {
         U: Users + Send + Sync + 'static,
         S: Services + Send + Sync + 'static,
     {
+        // the only tenant may grant premium; tokens are optional
+        let ctx = AppContext {
+            tenants: Arc::new(Tenants::single("kozalo", PREMIUM_TENANT_KEY, &[Permission::ActivatePremium])),
+            ..AppContext::default()
+        };
+        let repos = Arc::new(repos);
         Self {
-            router: rest::router(Arc::new(repos), AppContext::default()),
+            router: rest::router(repos.clone(), ctx.clone()),
+            services: rest::service_router(repos, ctx),
         }
     }
 }
@@ -107,15 +117,19 @@ impl UserServiceClient {
         Ok(response)
     }
 
+    /// Granting premium needs a token: registers (or re-registers) a service of the premium tenant.
+    async fn premium_token(&self) -> anyhow::Result<String> {
+        let service = json!({"name": "PremiumBot", "type": "telegram-bot"});
+        let response = call(&self.services, http::Method::POST, "/", &[("x-tenant-key", PREMIUM_TENANT_KEY)], Some(service)).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let token = to_json_value(response).await?["token"].as_str().expect("token must be").to_owned();
+        Ok(token)
+    }
+
     async fn activate_user_premium(&self, user_id: i64, variant: &str) -> anyhow::Result<Response> {
-        let app = self.router.clone();
-        let response = app.oneshot(
-            Request::builder()
-                .method(http::Method::POST)
-                .uri(format!("/{user_id}/premium/activate/{variant}"))
-                .body(Body::empty())?
-        ).await?;
-        Ok(response)
+        let authorization = format!("Bearer {}", self.premium_token().await?);
+        call(&self.router, http::Method::POST, &format!("/{user_id}/premium/activate/{variant}"),
+             &[("authorization", &authorization)], None).await
     }
 
     async fn search_users(&self, query: &str) -> anyhow::Result<Response> {
@@ -195,6 +209,10 @@ async fn test_updates() -> anyhow::Result<()> {
 
     let response = client.update_user_location(1, latitude, longitude).await?;
     ensure_success(response).await?;
+
+    // without a token, premium can't be granted even while tokens are optional
+    let response = call(&client.router, http::Method::POST, "/1/premium/activate/month", &[], None).await?;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 
     let response = client.activate_user_premium(1, "week").await?;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -310,7 +328,7 @@ async fn test_service_auth() -> anyhow::Result<()> {
     let metrics = Metrics::default();
     let ctx = AppContext {
         auth: AuthConfig { required: true },
-        tenants: Arc::new(Tenants::single("kozalo", "tenant-key")),
+        tenants: Arc::new(Tenants::single("kozalo", "tenant-key", &[])),
         metrics: metrics.clone(),
     };
     let services = rest::service_router(repos.clone(), ctx.clone());
@@ -348,6 +366,10 @@ async fn test_service_auth() -> anyhow::Result<()> {
     assert_eq!(response.status(), StatusCode::OK);
     let response = call(&users, http::Method::POST, "/external/43/activate", &[("authorization", second)], None).await?;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // the tenant has no permission to grant premium
+    let response = call(&users, http::Method::POST, "/1/premium/activate/month", &[("authorization", first)], None).await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
     assert_eq!(metrics.requests_count("SecondBot", "GET /external/{external_id}"), 2);
     assert_eq!(metrics.requests_count("FirstBot", "POST /external"), 1);

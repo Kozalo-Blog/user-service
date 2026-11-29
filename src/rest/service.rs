@@ -6,7 +6,7 @@ use axum::http::HeaderMap;
 use axum::routing::{get, patch, post};
 use axum_route_error::RouteError;
 use axum::http::StatusCode;
-use crate::context::AppContext;
+use crate::context::{AppContext, AuthorizationError};
 use crate::dto::{Code, Location, RegistrationResponse, RegistrationStatus, Service, ServiceRef};
 use crate::metrics::Interface;
 use crate::rest::error::RestErrorExt;
@@ -15,7 +15,7 @@ use crate::repo::users::{UpdateTarget, UserId, Users};
 use crate::repo::services::Services;
 use crate::rest::auth::{authenticate_layer, AuthState, Caller};
 use crate::rest::{SearchParams, PremiumActivationResult, PremiumVariantRest, RegistrationRequest, RestError, ServiceRegistrationResult, Success, UserView};
-use crate::tenants::TENANT_KEY_HEADER;
+use crate::tenants::{Permission, TENANT_KEY_HEADER};
 use crate::usecases::{RegistrationError, ServiceRegistrationError};
 
 /// JSON response group names for `GET /search` — users looked up by internal vs external id.
@@ -28,7 +28,7 @@ where
     U: Users + Send + Sync + 'static,
     S: Services + Send + Sync + 'static,
 {
-    let auth_state = AuthState { repos: repos.clone(), ctx };
+    let auth_state = AuthState { repos: repos.clone(), ctx: ctx.clone() };
     axum::Router::new()
         .route("/{id}", get(get_user::<U, S>))
         .route("/external/{external_id}", get(get_external_user::<U, S>))
@@ -40,6 +40,7 @@ where
         .route("/{id}/premium/activate/{variant}", post(activate_premium::<U, S>))
         .route_layer(axum::middleware::from_fn_with_state(auth_state, authenticate_layer::<U, S>))
         .layer(Extension(repos))
+        .layer(Extension(ctx))
 }
 
 /// Routes of `/service`: registration of services by tenants.
@@ -313,15 +314,25 @@ where
     Ok(Success)
 }
 
-#[tracing::instrument(skip(repos), fields(user_id = %id, variant = %till))]
+#[tracing::instrument(skip(repos, ctx, caller), fields(user_id = %id, variant = %till))]
 async fn activate_premium<U, S>(
     Extension(repos): Extension<Arc<repo::Repositories<U, S>>>,
+    Extension(ctx): Extension<AppContext>,
+    Extension(Caller(caller)): Extension<Caller>,
     Path((id, till)): Path<(i64, String)>,
 ) -> Result<Json<PremiumActivationResult>, RouteError<RestError>>
 where
     U: Users,
     S: Services,
 {
+    ctx.authorize(Interface::Rest, caller.as_ref(), Permission::ActivatePremium)
+        .map_err(|e| {
+            let route_error = match e {
+                AuthorizationError::Unauthenticated => RouteError::new_unauthorized(),
+                AuthorizationError::Forbidden(_) => RouteError::new_forbidden(),
+            };
+            route_error.set_error_data(RestError::from(e))
+        })?;
     let variant = PremiumVariantRest::from_str(&till)
         .log_route_warn("Invalid premium variant")?;
     let activation_result = repos.users.activate_premium(id, variant.into()).await

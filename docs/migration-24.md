@@ -122,6 +122,8 @@ ask for the consent → register(user, consent_info)
 * `register` with a token ignores the `service` field: the service is taken from the token. If another bot already
   knows the user, `register` links them to your bot and returns `ALREADY_PRESENT` with the existing id instead of
   creating a duplicate. It needs `consent_info` unless the user is already linked to your bot.
+* `activatePremium` is allowed only to the services of tenants with the `activate_premium` permission (see
+  [Tenants](#for-operators-tenants)), and it needs the token right away.
 * Lookups by the **internal** id (`by_external_id: false`) are not scoped: internal ids are the same everywhere.
 
 REST equivalents:
@@ -160,3 +162,13 @@ KEY=$(openssl rand -base64 32); echo "$KEY"; echo -n "$KEY" | sha256sum
 ```
 
 Without the file, the service starts, but `registerService` rejects every call.
+
+Some calls need a permission of the tenant, listed in its `permissions`:
+
+| Permission         | Call              | Why                                              |
+|--------------------|-------------------|--------------------------------------------------|
+| `activate_premium` | `activatePremium` | the premium is shared by all the bots by design |
+
+Such a call needs the token right away, even while `AUTH_REQUIRED` is off: `UNAUTHENTICATED` / `401` without it,
+`PERMISSION_DENIED` / `403` if the tenant lacks the permission. A permission applies to every service of the tenant.
+Changing the file needs a restart of the service.
