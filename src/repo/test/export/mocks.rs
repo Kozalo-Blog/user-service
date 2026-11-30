@@ -62,7 +62,7 @@ struct ServiceOwner {
 
 impl Services for ServicesMock {
     async fn create(&self, service_type: ServiceType, name: &str) -> Result<i32, RepoError<TypeConversionError>> {
-        tracing::info!("ServiceMock:create: {name} ({service_type:?})");
+        tracing::info!(name, ?service_type, "mock: service created");
         let id = self.gen_id().await;
         let service = (name.to_string(), service_type).into();
         self.services.lock().await
@@ -81,7 +81,12 @@ impl Services for ServicesMock {
             .transpose()
     }
 
-    async fn register(&self, service: &Service, tenant_id: &str, token_hash: &TokenHash) -> Result<ServiceRegistrationStatus, RepoError<TypeConversionError>> {
+    async fn register(
+        &self,
+        service: &Service,
+        tenant_id: &str,
+        token_hash: &TokenHash,
+    ) -> Result<ServiceRegistrationStatus, RepoError<TypeConversionError>> {
         let existing_id = self.get_id(service).await?;
         let (id, outcome) = match existing_id {
             None => (self.create(service.service_type, &service.name).await?, ServiceRegistrationStatus::Created),
@@ -96,7 +101,10 @@ impl Services for ServicesMock {
         Ok(outcome)
     }
 
-    async fn find_by_token_hash(&self, token_hash: &TokenHash) -> Result<Option<ServiceIdentity>, RepoError<TypeConversionError>> {
+    async fn find_by_token_hash(
+        &self,
+        token_hash: &TokenHash,
+    ) -> Result<Option<ServiceIdentity>, RepoError<TypeConversionError>> {
         let owners = self.owners.lock().await;
         let services = self.services.lock().await;
         let identity = owners.iter()
@@ -115,12 +123,20 @@ pub type ExternalId = i64;
 
 impl Users for UsersMock {
     #[tracing::instrument(skip(self), fields(user_id = %id))]
-    async fn get(&self, id: UserId, service_id: Option<i32>) -> Result<Option<SavedUser>, RepoError<TypeConversionError>> {
+    async fn get(
+        &self,
+        id: UserId,
+        service_id: Option<i32>,
+    ) -> Result<Option<SavedUser>, RepoError<TypeConversionError>> {
         Ok(self.get_many(vec![id], service_id).await?
             .remove(&id))
     }
 
-    async fn get_many(&self, ids: Vec<UserId>, service_id: Option<i32>) -> Result<HashMap<UserId, SavedUser>, RepoError<TypeConversionError>> {
+    async fn get_many(
+        &self,
+        ids: Vec<UserId>,
+        service_id: Option<i32>,
+    ) -> Result<HashMap<UserId, SavedUser>, RepoError<TypeConversionError>> {
         let users = self.users.lock().await;
         let links = self.links.lock().await;
         let found = ids.into_iter()
@@ -133,8 +149,13 @@ impl Users for UsersMock {
         Ok(found)
     }
 
-    async fn register(&self, user: ExternalUser, service_id: i32, _: serde_json::Value) -> Result<i64, RepoError<TypeConversionError>> {
-        tracing::info!("UsersMock:register: {user:?} (service_id = {service_id})");
+    async fn register(
+        &self,
+        user: ExternalUser,
+        service_id: i32,
+        _: serde_json::Value,
+    ) -> Result<i64, RepoError<TypeConversionError>> {
+        tracing::info!(?user, service_id, "mock: user registered");
         let id = self.gen_id().await;
         let saved_user = SavedUser {
             id,
@@ -151,7 +172,11 @@ impl Users for UsersMock {
         Ok(id)
     }
 
-    async fn find_in_id_space(&self, service: ServiceRef, external_id: i64) -> Result<Option<UserLink>, RepoError<TypeConversionError>> {
+    async fn find_in_id_space(
+        &self,
+        service: ServiceRef,
+        external_id: i64,
+    ) -> Result<Option<UserLink>, RepoError<TypeConversionError>> {
         let links = self.links.lock().await;
         let link = self.users.lock().await
             .get(&external_id)
@@ -162,15 +187,21 @@ impl Users for UsersMock {
         Ok(link)
     }
 
-    async fn link_service(&self, user_id: i64, service_id: i32, _: i64, _: Option<serde_json::Value>) -> Result<(), RepoError<TypeConversionError>> {
-        tracing::info!("UsersMock:link_service: {user_id} -> {service_id}");
+    async fn link_service(
+        &self,
+        user_id: i64,
+        service_id: i32,
+        _: i64,
+        _: Option<serde_json::Value>,
+    ) -> Result<(), RepoError<TypeConversionError>> {
+        tracing::info!(user_id, service_id, "mock: user linked to the service");
         self.links.lock().await
             .insert((user_id, service_id));
         Ok(())
     }
 
     async fn update_value(&self, user_id: i64, target: UpdateTarget) -> Result<(), RepoError<TypeConversionError>> {
-        tracing::info!("UsersMock:update_value for {user_id} - {target:?}");
+        tracing::info!(user_id, ?target, "mock: user value updated");
         self.modify_user(user_id, |user| {
             match target {
                 UpdateTarget::Language(code) => { user.language_code.replace(code); },
@@ -179,8 +210,12 @@ impl Users for UsersMock {
         }).await.map_err(|e| RepoError::Database(e.into()))
     }
 
-    async fn activate_premium(&self, user_id: i64, variant: PremiumVariant) -> Result<Option<DateTime<Utc>>, RepoError<TypeConversionError>> {
-        tracing::info!("UsersMock:activate_premium for {user_id} for {}", variant as u32);
+    async fn activate_premium(
+        &self,
+        user_id: i64,
+        variant: PremiumVariant,
+    ) -> Result<Option<DateTime<Utc>>, RepoError<TypeConversionError>> {
+        tracing::info!(user_id, ?variant, "mock: premium activated");
         let premium_active = self.find_user(user_id).await
             .map_err(|e| RepoError::Database(e.into()))?
             .premium_till.is_some();

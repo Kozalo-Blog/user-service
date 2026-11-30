@@ -24,6 +24,8 @@ use crate::repo::test::otel::setup_otel_test;
 use crate::repo::users::Users;
 use crate::repo::services::Services;
 
+const TENANT_KEY: &str = "tenant-key";
+
 #[tokio::test]
 async fn test_all() -> anyhow::Result<()> {
     let addr = start_test_server(mock_repositories(), premium_ctx()).await?;
@@ -150,36 +152,6 @@ async fn invalid_arguments() -> anyhow::Result<()> {
     Ok(())
 }
 
-const TENANT_KEY: &str = "tenant-key";
-
-/// The only tenant may grant premium; tokens are optional.
-fn premium_ctx() -> AppContext {
-    AppContext {
-        tenants: Arc::new(Tenants::single("kozalo", TENANT_KEY, &[Permission::ActivatePremium])),
-        ..AppContext::default()
-    }
-}
-
-async fn register_premium_service(client: &mut UserServiceClient<Channel>) -> anyhow::Result<String> {
-    let token = client.register_service(with_metadata(bot("PremiumBot"), "x-tenant-key", TENANT_KEY)?).await?
-        .into_inner().token;
-    Ok(token)
-}
-
-fn bot(name: &str) -> Service {
-    Service { name: name.to_owned(), kind: ServiceType::TelegramBot as i32 }
-}
-
-fn with_metadata<T>(message: T, key: &'static str, value: &str) -> anyhow::Result<tonic::Request<T>> {
-    let mut request = tonic::Request::new(message);
-    request.metadata_mut().insert(key, value.parse()?);
-    Ok(request)
-}
-
-fn with_token<T>(message: T, token: &str) -> anyhow::Result<tonic::Request<T>> {
-    with_metadata(message, "authorization", &format!("Bearer {token}"))
-}
-
 /// Two bots of one tenant share a user; tokens are checked and calls are counted per service.
 #[tokio::test]
 async fn test_service_auth() -> anyhow::Result<()> {
@@ -291,38 +263,6 @@ async fn test_registration_with_another_bot() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn start_test_server<U, S>(repos: repo::Repositories<U, S>, ctx: AppContext) -> anyhow::Result<SocketAddr>
-where
-    U: Users + Send + Sync + 'static,
-    S: Services + Send + Sync + 'static,
-{
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-
-    tokio::spawn(async move {
-        Server::builder()
-            .add_service(UserServiceServer::new(GrpcServer::new(Arc::new(repos), ctx)))
-            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
-            .await
-            .expect("couldn't start a gRPC server");
-    });
-
-    Ok(addr)
-}
-
-async fn test_get_not_found(client: &mut UserServiceClient<Channel>, request: GetUserRequest) {
-    let resp = client.get(request).await;
-    assert!(resp.is_err());
-    assert_eq!(resp.unwrap_err().code(), Code::NotFound);
-}
-
-async fn test_registration(client: &mut UserServiceClient<Channel>, request: RegistrationRequest, status: RegistrationStatus) -> anyhow::Result<()> {
-    let resp = client.register(request).await?.into_inner();
-    assert_eq!(resp.id, 1);
-    assert_eq!(resp.status, status as i32);
-    Ok(())
-}
-
 #[tokio::test]
 async fn test_span_hierarchy() -> anyhow::Result<()> {
     let (exporter, provider, subscriber) = setup_otel_test();
@@ -371,5 +311,69 @@ async fn test_span_hierarchy() -> anyhow::Result<()> {
         "Repo span's parent_span_id must equal handler span's span_id"
     );
 
+    Ok(())
+}
+
+/// The only tenant may grant premium; tokens are optional.
+fn premium_ctx() -> AppContext {
+    AppContext {
+        tenants: Arc::new(Tenants::single("kozalo", TENANT_KEY, &[Permission::ActivatePremium])),
+        ..AppContext::default()
+    }
+}
+
+async fn register_premium_service(client: &mut UserServiceClient<Channel>) -> anyhow::Result<String> {
+    let token = client.register_service(with_metadata(bot("PremiumBot"), "x-tenant-key", TENANT_KEY)?).await?
+        .into_inner().token;
+    Ok(token)
+}
+
+fn bot(name: &str) -> Service {
+    Service { name: name.to_owned(), kind: ServiceType::TelegramBot as i32 }
+}
+
+fn with_metadata<T>(message: T, key: &'static str, value: &str) -> anyhow::Result<tonic::Request<T>> {
+    let mut request = tonic::Request::new(message);
+    request.metadata_mut().insert(key, value.parse()?);
+    Ok(request)
+}
+
+fn with_token<T>(message: T, token: &str) -> anyhow::Result<tonic::Request<T>> {
+    with_metadata(message, "authorization", &format!("Bearer {token}"))
+}
+
+async fn start_test_server<U, S>(repos: repo::Repositories<U, S>, ctx: AppContext) -> anyhow::Result<SocketAddr>
+where
+    U: Users + Send + Sync + 'static,
+    S: Services + Send + Sync + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+
+    tokio::spawn(async move {
+        Server::builder()
+            .add_service(UserServiceServer::new(GrpcServer::new(Arc::new(repos), ctx)))
+            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+            .await
+            .expect("couldn't start a gRPC server");
+    });
+
+    Ok(addr)
+}
+
+async fn test_get_not_found(client: &mut UserServiceClient<Channel>, request: GetUserRequest) {
+    let resp = client.get(request).await;
+    assert!(resp.is_err());
+    assert_eq!(resp.unwrap_err().code(), Code::NotFound);
+}
+
+async fn test_registration(
+    client: &mut UserServiceClient<Channel>,
+    request: RegistrationRequest,
+    status: RegistrationStatus,
+) -> anyhow::Result<()> {
+    let resp = client.register(request).await?.into_inner();
+    assert_eq!(resp.id, 1);
+    assert_eq!(resp.status, status as i32);
     Ok(())
 }

@@ -99,7 +99,12 @@ async fn test_find_in_id_space(users: &repo::UsersPostgres, service_id: i32, use
     assert_eq!(link, Some(UserLink { user_id, linked: true }));
 }
 
-async fn test_get_created_user(users: &repo::UsersPostgres, external_id: UserId, service_id: Option<i32>, created_user_id: i64) {
+async fn test_get_created_user(
+    users: &repo::UsersPostgres,
+    external_id: UserId,
+    service_id: Option<i32>,
+    created_user_id: i64,
+) {
     let fetched_user = users.get(external_id, service_id)
         .await.expect("fetched_user must be");
     assert!(fetched_user.is_some());

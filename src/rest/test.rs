@@ -22,127 +22,7 @@ use crate::tenants::{Permission, Tenants};
 use crate::repo::users::{UserId, Users};
 use crate::repo::services::Services;
 
-struct UserServiceClient {
-    router: axum::Router,
-    services: axum::Router,
-}
-
 const PREMIUM_TENANT_KEY: &str = "premium-tenant-key";
-
-impl Default for UserServiceClient {
-    fn default() -> Self {
-        Self::new(mock_repositories())
-    }
-}
-
-impl UserServiceClient {
-    fn new<U, S>(repos: repo::Repositories<U, S>) -> Self
-    where
-        U: Users + Send + Sync + 'static,
-        S: Services + Send + Sync + 'static,
-    {
-        // the only tenant may grant premium; tokens are optional
-        let ctx = AppContext {
-            tenants: Arc::new(Tenants::single("kozalo", PREMIUM_TENANT_KEY, &[Permission::ActivatePremium])),
-            ..AppContext::default()
-        };
-        let repos = Arc::new(repos);
-        Self {
-            router: rest::router(repos.clone(), ctx.clone()),
-            services: rest::service_router(repos, ctx),
-        }
-    }
-}
-
-impl UserServiceClient {
-    async fn get_user(&self, uid: UserId) -> anyhow::Result<Response> {
-        let app = self.router.clone();
-        let path = match uid {
-            UserId::Internal(internal_id) => format!("/{internal_id}"),
-            UserId::External(external_id) => format!("/external/{external_id}"),
-        };
-        let response = app.oneshot(
-            Request::builder()
-                .method(http::Method::GET)
-                .uri(path)
-                .body(Body::empty())?
-        ).await?;
-        Ok(response)
-    }
-
-    async fn create_user(&self, user: &ExternalUser, service: &Service) -> anyhow::Result<Response> {
-        let app = self.router.clone();
-        let response = app.oneshot(
-            Request::builder()
-                .method(http::Method::POST)
-                .uri("/external")
-                .header(http::header::CONTENT_TYPE, mime::APPLICATION_JSON.as_ref())
-                .body(Body::from(
-                    serde_json::to_vec(&json!({
-                        "user": {
-                            "external_id": user.external_id,
-                            "name": user.name
-                        },
-                        "service": {
-                            "name": service.name,
-                            "type": service.service_type
-                        },
-                        "consent_info": {"test": true}
-                    }))?
-                ))?
-        ).await?;
-        Ok(response)
-    }
-
-    async fn update_user_language(&self, user_id: i64, code: Code) -> anyhow::Result<Response> {
-        let app = self.router.clone();
-        let response = app.oneshot(
-            Request::builder()
-                .method(http::Method::PATCH)
-                .uri(format!("/{user_id}/language/{code}"))
-                .body(Body::empty())?
-        ).await?;
-        Ok(response)
-    }
-
-    async fn update_user_location(&self, user_id: i64,
-                                  latitude: f64, longitude: f64) -> anyhow::Result<Response> {
-        let app = self.router.clone();
-        let response = app.oneshot(
-            Request::builder()
-                .method(http::Method::PATCH)
-                .uri(format!("/{user_id}/location/?latitude={latitude}&longitude={longitude}"))
-                .body(Body::empty())?
-        ).await?;
-        Ok(response)
-    }
-
-    /// Granting premium needs a token: registers (or re-registers) a service of the premium tenant.
-    async fn premium_token(&self) -> anyhow::Result<String> {
-        let service = json!({"name": "PremiumBot", "type": "telegram-bot"});
-        let response = call(&self.services, http::Method::POST, "/", &[("x-tenant-key", PREMIUM_TENANT_KEY)], Some(service)).await?;
-        assert_eq!(response.status(), StatusCode::OK);
-        let token = to_json_value(response).await?["token"].as_str().expect("token must be").to_owned();
-        Ok(token)
-    }
-
-    async fn activate_user_premium(&self, user_id: i64, variant: &str) -> anyhow::Result<Response> {
-        let authorization = format!("Bearer {}", self.premium_token().await?);
-        call(&self.router, http::Method::POST, &format!("/{user_id}/premium/activate/{variant}"),
-             &[("authorization", &authorization)], None).await
-    }
-
-    async fn search_users(&self, query: &str) -> anyhow::Result<Response> {
-        let app = self.router.clone();
-        let response = app.oneshot(
-            Request::builder()
-                .method(http::Method::GET)
-                .uri(format!("/search?{query}"))
-                .body(Body::empty())?
-        ).await?;
-        Ok(response)
-    }
-}
 
 #[tokio::test]
 async fn test_get_and_create() -> anyhow::Result<()> {
@@ -313,14 +193,6 @@ async fn test_search() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn call(router: &axum::Router, method: http::Method, uri: &str, headers: &[(&str, &str)], body: Option<serde_json::Value>) -> anyhow::Result<Response> {
-    let request = headers.iter()
-        .fold(Request::builder().method(method).uri(uri), |builder, (name, value)| builder.header(*name, *value))
-        .header(http::header::CONTENT_TYPE, mime::APPLICATION_JSON.as_ref())
-        .body(body.map(|b| Body::from(b.to_string())).unwrap_or_else(Body::empty))?;
-    Ok(router.clone().oneshot(request).await?)
-}
-
 #[tokio::test]
 async fn test_service_auth() -> anyhow::Result<()> {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
@@ -374,57 +246,6 @@ async fn test_service_auth() -> anyhow::Result<()> {
     assert_eq!(metrics.requests_count("SecondBot", "GET /external/{external_id}"), 2);
     assert_eq!(metrics.requests_count("FirstBot", "POST /external"), 1);
     Ok(())
-}
-
-async fn to_json_value<T>(response: http::Response<T>) -> anyhow::Result<serde_json::Value>
-where
-    T: HttpBody,
-    <T as HttpBody>::Error: Error + Send + Sync + 'static
-{
-    let body = response.into_body().collect().await?.to_bytes();
-    let body: serde_json::Value = serde_json::from_slice(&body)?;
-    Ok(body)
-}
-
-async fn ensure_success<T>(response: http::Response<T>) -> anyhow::Result<()>
-    where
-        T: HttpBody,
-        <T as HttpBody>::Error: Error + Send + Sync + 'static
-{
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_json_value(response).await?;
-    assert_eq!(body, json!({"success": true}));
-    Ok(())
-}
-
-fn build_repos_with_test_user() -> MockRepositories {
-    let usr = build_external_user();
-    let external_id = usr.external_id as ExternalId;
-    let usr = SavedUser {
-        id: 1,
-        name: usr.name,
-        language_code: None,
-        location: None,
-        premium_till: None,
-    };
-
-    let services = ServicesMock::with_data(HashMap::from([(1, build_service())]));
-    let users = UsersMock::with_data(HashMap::from([(external_id, usr)]));
-    repo::Repositories::new(users, services)
-}
-
-fn build_external_user() -> ExternalUser {
-    ExternalUser {
-        external_id: 1234567890,
-        name: Some("SadBot".to_owned()),
-    }
-}
-
-fn build_service() -> Service {
-    Service {
-        name: "SadFavBot".to_string(),
-        service_type: ServiceType::TelegramBot,
-    }
 }
 
 #[tokio::test]
@@ -499,4 +320,189 @@ async fn test_span_hierarchy() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+struct UserServiceClient {
+    router: axum::Router,
+    services: axum::Router,
+}
+
+impl Default for UserServiceClient {
+    fn default() -> Self {
+        Self::new(mock_repositories())
+    }
+}
+
+impl UserServiceClient {
+    fn new<U, S>(repos: repo::Repositories<U, S>) -> Self
+    where
+        U: Users + Send + Sync + 'static,
+        S: Services + Send + Sync + 'static,
+    {
+        // the only tenant may grant premium; tokens are optional
+        let ctx = AppContext {
+            tenants: Arc::new(Tenants::single("kozalo", PREMIUM_TENANT_KEY, &[Permission::ActivatePremium])),
+            ..AppContext::default()
+        };
+        let repos = Arc::new(repos);
+        Self {
+            router: rest::router(repos.clone(), ctx.clone()),
+            services: rest::service_router(repos, ctx),
+        }
+    }
+}
+
+impl UserServiceClient {
+    async fn get_user(&self, uid: UserId) -> anyhow::Result<Response> {
+        let app = self.router.clone();
+        let path = match uid {
+            UserId::Internal(internal_id) => format!("/{internal_id}"),
+            UserId::External(external_id) => format!("/external/{external_id}"),
+        };
+        let response = app.oneshot(
+            Request::builder()
+                .method(http::Method::GET)
+                .uri(path)
+                .body(Body::empty())?
+        ).await?;
+        Ok(response)
+    }
+
+    async fn create_user(&self, user: &ExternalUser, service: &Service) -> anyhow::Result<Response> {
+        let app = self.router.clone();
+        let response = app.oneshot(
+            Request::builder()
+                .method(http::Method::POST)
+                .uri("/external")
+                .header(http::header::CONTENT_TYPE, mime::APPLICATION_JSON.as_ref())
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "user": {
+                            "external_id": user.external_id,
+                            "name": user.name
+                        },
+                        "service": {
+                            "name": service.name,
+                            "type": service.service_type
+                        },
+                        "consent_info": {"test": true}
+                    }))?
+                ))?
+        ).await?;
+        Ok(response)
+    }
+
+    async fn update_user_language(&self, user_id: i64, code: Code) -> anyhow::Result<Response> {
+        let app = self.router.clone();
+        let response = app.oneshot(
+            Request::builder()
+                .method(http::Method::PATCH)
+                .uri(format!("/{user_id}/language/{code}"))
+                .body(Body::empty())?
+        ).await?;
+        Ok(response)
+    }
+
+    async fn update_user_location(&self, user_id: i64,
+                                  latitude: f64, longitude: f64) -> anyhow::Result<Response> {
+        let app = self.router.clone();
+        let response = app.oneshot(
+            Request::builder()
+                .method(http::Method::PATCH)
+                .uri(format!("/{user_id}/location/?latitude={latitude}&longitude={longitude}"))
+                .body(Body::empty())?
+        ).await?;
+        Ok(response)
+    }
+
+    /// Granting premium needs a token: registers (or re-registers) a service of the premium tenant.
+    async fn premium_token(&self) -> anyhow::Result<String> {
+        let service = json!({"name": "PremiumBot", "type": "telegram-bot"});
+        let response = call(&self.services, http::Method::POST, "/", &[("x-tenant-key", PREMIUM_TENANT_KEY)], Some(service)).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let token = to_json_value(response).await?["token"].as_str().expect("token must be").to_owned();
+        Ok(token)
+    }
+
+    async fn activate_user_premium(&self, user_id: i64, variant: &str) -> anyhow::Result<Response> {
+        let authorization = format!("Bearer {}", self.premium_token().await?);
+        call(&self.router, http::Method::POST, &format!("/{user_id}/premium/activate/{variant}"),
+             &[("authorization", &authorization)], None).await
+    }
+
+    async fn search_users(&self, query: &str) -> anyhow::Result<Response> {
+        let app = self.router.clone();
+        let response = app.oneshot(
+            Request::builder()
+                .method(http::Method::GET)
+                .uri(format!("/search?{query}"))
+                .body(Body::empty())?
+        ).await?;
+        Ok(response)
+    }
+}
+
+async fn call(
+    router: &axum::Router,
+    method: http::Method,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Option<serde_json::Value>,
+) -> anyhow::Result<Response> {
+    let request = headers.iter()
+        .fold(Request::builder().method(method).uri(uri), |builder, (name, value)| builder.header(*name, *value))
+        .header(http::header::CONTENT_TYPE, mime::APPLICATION_JSON.as_ref())
+        .body(body.map(|b| Body::from(b.to_string())).unwrap_or_else(Body::empty))?;
+    Ok(router.clone().oneshot(request).await?)
+}
+
+async fn to_json_value<T>(response: http::Response<T>) -> anyhow::Result<serde_json::Value>
+where
+    T: HttpBody,
+    <T as HttpBody>::Error: Error + Send + Sync + 'static
+{
+    let body = response.into_body().collect().await?.to_bytes();
+    let body: serde_json::Value = serde_json::from_slice(&body)?;
+    Ok(body)
+}
+
+async fn ensure_success<T>(response: http::Response<T>) -> anyhow::Result<()>
+    where
+        T: HttpBody,
+        <T as HttpBody>::Error: Error + Send + Sync + 'static
+{
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_json_value(response).await?;
+    assert_eq!(body, json!({"success": true}));
+    Ok(())
+}
+
+fn build_repos_with_test_user() -> MockRepositories {
+    let usr = build_external_user();
+    let external_id = usr.external_id as ExternalId;
+    let usr = SavedUser {
+        id: 1,
+        name: usr.name,
+        language_code: None,
+        location: None,
+        premium_till: None,
+    };
+
+    let services = ServicesMock::with_data(HashMap::from([(1, build_service())]));
+    let users = UsersMock::with_data(HashMap::from([(external_id, usr)]));
+    repo::Repositories::new(users, services)
+}
+
+fn build_external_user() -> ExternalUser {
+    ExternalUser {
+        external_id: 1234567890,
+        name: Some("SadBot".to_owned()),
+    }
+}
+
+fn build_service() -> Service {
+    Service {
+        name: "SadFavBot".to_string(),
+        service_type: ServiceType::TelegramBot,
+    }
 }

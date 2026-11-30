@@ -158,9 +158,94 @@ Replaces verbose `.map_err()` blocks with single-line calls.
 
 ## Code Style
 
-- Prefer functional-style constructs (iterators, combinators, `partition`/`chain`/`fold`, `Result`/`Option` combinators) over imperative loops and mutable accumulators, as long as it doesn't harm performance significantly
-- Use Result/Option combinators (`.inspect()`, `.and_then()`, `.transpose()`) over verbose match expressions
-- Move logging to delegated functions when possible
-- Prefer `env::get_value_or_default()` for optional environment variables
-- Use `#[tracing::instrument]` for automatic span creation
-- Keep functions focused and single-purpose
+- **A file reads from its public surface downwards.** Constants and statics first, then the types,
+  then the functions; within each group, what callers use comes before what only this file uses.
+  Private helpers (a small constructor, a conversion, a one-line wrapper around a library call) go
+  at the end of the file, before the `#[cfg(test)]` items. In a test file, the tests come first and
+  their helpers after them.
+
+  ```rust
+  // ✅ src/grpc/server.rs
+  pub struct GrpcServer<U, S> { … }          // what the rest of the service sees
+  impl<U: Users, S: Services> GrpcServer<U, S> { … }
+  impl<U, S> UserService for GrpcServer<U, S> { … }
+  fn authorization_status(…) -> Status { … } // helpers of the handlers
+  ```
+
+  Not a rule to follow off a cliff: a type that only makes sense next to its user stays next to it.
+  The point is that someone opening the file meets what it is for before how it manages.
+
+- **A log message is a constant; the values are fields.** Use `tracing::{debug,info,warn,error}!`
+  and keep the message text free of interpolated values, so that repeated events group together in
+  the log database. Messages are lower-case and have no trailing dots. Pass the error as
+  `error = %e`. Don't repeat what the span already carries: the fields of an instrumented function
+  are printed with every line anyway. Use `%value` for `Display` and `?value` for `Debug`.
+
+  ```rust
+  // ❌ the values are baked into the text, the message is unique every time
+  tracing::warn!("couldn't link user {user_id} to service {service_id}: {e}");
+
+  // ✅ constant message, values as fields (service_id comes from the span)
+  tracing::warn!(error = %e, user_id, "couldn't link the user to the service");
+  ```
+
+- **A comment describes the code, never the change.** Write comments in short, plain English: what
+  the code does, and why if that isn't obvious. Never mention a change, a diff, an issue number or
+  the previous version, and leave no comment behind for removed code. All of that belongs in the
+  commit message. When nothing non-obvious is left to say, write no comment at all.
+
+  The one exception is a `TODO(#N)` marker on code that an open issue is going to remove or change,
+  so that the issue's work is easy to find (`TODO(#31)` marks the legacy paths for anonymous callers).
+
+- **Prefer domain-type wrappers over raw primitives** for ids, names, keys and other long-living,
+  meaningful values (#34, with the `domain_types` crates of DickGrowerBot). Until then, keep the
+  primitives and name the parameters so that two of the same type can't be confused at a call site.
+
+- **ALWAYS** break a function signature onto one parameter per line when the single-line signature
+  reaches **120+ characters**. Put the opening `(` at the end of the `fn` line, each parameter on
+  its own line with a trailing comma, and the closing `)` plus return type on their own line
+  (rustfmt block style); keep any `where` clause after the `)`:
+
+  ```rust
+  // ❌ too long on one line
+  pub async fn authenticate<S: Services>(services: &S, config: AuthConfig, header: Option<&str>) -> Result<Option<ServiceIdentity>, AuthError> {
+
+  // ✅ one parameter per line
+  pub async fn authenticate<S: Services>(
+      services: &S,
+      config: AuthConfig,
+      header: Option<&str>,
+  ) -> Result<Option<ServiceIdentity>, AuthError> {
+  ```
+
+  Signatures under 120 characters may stay on a single line.
+
+- **Avoid long, complex one-line expressions.** Break a method/`await` chain across lines at the
+  dots, and don't inline a call inside an assertion: assign its result to a variable first, then
+  assert on the variable. A trailing `.await.expect(...)` may stay together on one continuation line.
+
+  ```rust
+  // ❌ long chain inlined in the assertion
+  assert_eq!(services.register(&legacy, "kozalo", &first_hash).await?, ServiceRegistrationStatus::Claimed);
+
+  // ✅ split by dots, bind, then assert
+  let status = services.register(&legacy, "kozalo", &first_hash).await?;
+  assert_eq!(status, ServiceRegistrationStatus::Claimed);
+  ```
+
+- **Prefer functional-style constructs** (iterators, `partition`/`chain`/`fold`) over imperative
+  loops and mutable accumulators, as long as it doesn't harm performance significantly.
+
+- **Prefer combinators over `match` on `Result`/`Option`** when there are only two outcomes and
+  you don't need `return`, extra conditions, or other special control flow. Use `map` / `map_err` /
+  `and_then` / `transpose` / `unwrap_or_default` for the values and `inspect` / `inspect_err` for
+  side effects (like logging) instead of spelling out `Ok`/`Err` (or `Some`/`None`) arms.
+
+  **A diverging branch is not a reason to reach for `match`**: `let … else` covers it, and the
+  handling goes in the `else`. Where the error's text is worth more than the shape, bind it with a
+  `match` instead, since `let … else` binds nothing in the `else`. A `match` is still the right
+  tool for guards (`Err(e) if …`) or more than two outcomes.
+
+- Prefer `env::get_value_or_default()` for optional environment variables.
+- Use `#[tracing::instrument]` for automatic span creation.
+- Keep functions focused and single-purpose.

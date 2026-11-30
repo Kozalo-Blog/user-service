@@ -72,11 +72,11 @@ pub async fn authenticate_layer<U: Users, S: Services>(
 fn auth_error_response(e: AuthError) -> Response {
     let route_error = match e {
         AuthError::Internal(_) => {
-            tracing::error!(error = %e, "Couldn't authenticate the caller");
+            tracing::error!(error = %e, "couldn't authenticate the caller");
             RouteError::new_internal_server()
         }
         _ => {
-            tracing::warn!(error = %e, "Unauthenticated call");
+            tracing::warn!(error = %e, "unauthenticated call");
             RouteError::new_unauthorized()
         }
     };

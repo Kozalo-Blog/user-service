@@ -40,19 +40,19 @@ pub async fn register_user<U: Users, S: Services>(
     let external_id = user.external_id;
     let response = match repos.users.find_in_id_space(service, external_id).await? {
         Some(UserLink { user_id, linked: true }) => {
-            tracing::info!(user_id, "User already registered");
+            tracing::info!(user_id, "user already registered");
             RegistrationStatus::AlreadyPresent.with_id(user_id)
         }
         Some(UserLink { user_id, linked: false }) => {
             let consent_info = consent_info.ok_or(RegistrationError::MissingConsent)?;
             repos.users.link_service(user_id, service.id, external_id, Some(consent_info)).await?;
-            tracing::info!(user_id, "User of another service linked to this one");
+            tracing::info!(user_id, "user of another service linked to this one");
             RegistrationStatus::AlreadyPresent.with_id(user_id)
         }
         None => {
             let consent_info = consent_info.ok_or(RegistrationError::MissingConsent)?;
             let user_id = repos.users.register(user, service.id, consent_info).await?;
-            tracing::info!(user_id, "User registered successfully");
+            tracing::info!(user_id, "user registered successfully");
             RegistrationStatus::Created.with_id(user_id)
         }
     };
@@ -68,19 +68,22 @@ pub async fn activate_service<U: Users, S: Services>(
     external_id: i64,
 ) -> RepoResult<Option<SavedUser>> {
     let Some(link) = repos.users.find_in_id_space(caller.into(), external_id).await? else {
-        tracing::info!("The user is unknown to the id space");
+        tracing::info!("the user is unknown to the id space");
         return Ok(None);
     };
     if !link.linked {
         repos.users.link_service(link.user_id, caller.id, external_id, None).await?;
-        tracing::info!(user_id = link.user_id, "User linked to the service with an inherited consent");
+        tracing::info!(user_id = link.user_id, "user linked to the service with an inherited consent");
     }
     repos.users.get(UserId::Internal(link.user_id), None).await
 }
 
 /// Finds or creates the service named in the request of an unauthenticated caller.
 // TODO(#31): remove together with the unauthenticated `register` flow
-pub async fn legacy_service_ref<U: Users, S: Services>(repos: &Repositories<U, S>, service: &Service) -> RepoResult<ServiceRef> {
+pub async fn legacy_service_ref<U: Users, S: Services>(
+    repos: &Repositories<U, S>,
+    service: &Service,
+) -> RepoResult<ServiceRef> {
     let id = match repos.services.get_id(service).await? {
         Some(id) => id,
         None => repos.services.create(service.service_type, &service.name).await?,
@@ -120,7 +123,7 @@ pub async fn register_service<U: Users, S: Services>(
     {
         ServiceRegistrationStatus::Forbidden => Err(ServiceRegistrationError::Forbidden),
         outcome => {
-            tracing::info!(tenant_id, ?outcome, "Token issued");
+            tracing::info!(tenant_id, ?outcome, "token issued");
             Ok(token)
         }
     }

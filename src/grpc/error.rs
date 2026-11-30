@@ -12,7 +12,7 @@ pub trait IntoStatusExt<T> {
 
 /// Status::internal with error-level logging
 pub fn internal_status(e: impl std::fmt::Display) -> Status {
-    tracing::error!(error = %e, "Internal error");
+    tracing::error!(error = %e, "internal error");
     Status::internal(e.to_string())
 }
 
@@ -21,7 +21,7 @@ impl From<AuthError> for Status {
         match e {
             AuthError::Internal(_) => internal_status(e),
             _ => {
-                tracing::warn!(error = %e, "Unauthenticated call");
+                tracing::warn!(error = %e, "unauthenticated call");
                 Status::unauthenticated(e.to_string())
             }
         }
@@ -35,7 +35,7 @@ impl<T, E: std::fmt::Display> IntoStatusExt<T> for Result<T, E> {
 
     fn into_invalid_argument(self) -> Result<T, Status> {
         self.map_err(|e| {
-            tracing::warn!(error = %e, "Invalid argument");
+            tracing::warn!(error = %e, "invalid argument");
             Status::invalid_argument(e.to_string())
         })
     }
@@ -53,14 +53,14 @@ pub trait IntoStatusOptionExt<T> {
 impl<T> IntoStatusOptionExt<T> for Option<T> {
     fn ok_or_not_found(self, message: &str) -> Result<T, Status> {
         self.ok_or_else(|| {
-            tracing::warn!(message = %message, "Resource not found");
+            tracing::warn!(message = %message, "resource not found");
             Status::not_found(message)
         })
     }
 
     fn ok_or_invalid_argument(self, message: &str) -> Result<T, Status> {
         self.ok_or_else(|| {
-            tracing::warn!(message = %message, "Invalid argument");
+            tracing::warn!(message = %message, "invalid argument");
             Status::invalid_argument(message)
         })
     }

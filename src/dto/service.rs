@@ -60,7 +60,7 @@ impl From<&ServiceIdentity> for ServiceRef {
 pub enum ServiceRegistrationStatus {
     /// A new service was created.
     Created,
-    /// An existing service without an owner (registered before #24) was claimed by the tenant.
+    /// An existing service without an owner was claimed by the tenant.
     Claimed,
     /// The owning tenant re-registered its service: the old token no longer works.
     Rotated,

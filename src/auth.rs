@@ -1,4 +1,4 @@
-//! Authentication of services by their tokens (see #24).
+//! Authentication of services by their tokens.
 //!
 //! A service receives its token from `registerService` and sends it with every call
 //! as `authorization: Bearer <token>`. Only the SHA-256 hash of the token is stored.
@@ -56,12 +56,16 @@ impl AuthError {
 
 /// Identifies the calling service by the value of its `authorization` header.
 /// Returns `None` only for a call without a token while [`AuthConfig::required`] is off.
-pub async fn authenticate<S: Services>(services: &S, config: AuthConfig, header: Option<&str>) -> Result<Option<ServiceIdentity>, AuthError> {
+pub async fn authenticate<S: Services>(
+    services: &S,
+    config: AuthConfig,
+    header: Option<&str>,
+) -> Result<Option<ServiceIdentity>, AuthError> {
     let Some(header) = header else {
         return if config.required {
             Err(AuthError::MissingToken)
         } else {
-            tracing::warn!("Anonymous call without a service token");
+            tracing::warn!("anonymous call without a service token");
             Ok(None)
         };
     };
@@ -71,7 +75,7 @@ pub async fn authenticate<S: Services>(services: &S, config: AuthConfig, header:
         .ok_or(AuthError::MalformedHeader)?;
     services.find_by_token_hash(&hash_token(token)).await
         .map_err(AuthError::Internal)?
-        .inspect(|identity| tracing::debug!(service = %identity.name, "Service authenticated"))
+        .inspect(|identity| tracing::debug!(service = %identity.name, "service authenticated"))
         .map(Some)
         .ok_or(AuthError::InvalidToken)
 }

@@ -81,22 +81,6 @@ where
     get_user_impl(repos, caller, UserId::External(id)).await
 }
 
-async fn get_user_impl<U, S>(
-    repos: Arc<repo::Repositories<U, S>>,
-    Caller(caller): Caller,
-    id: UserId,
-) -> Result<Json<UserView>, RouteError>
-where
-    U: Users,
-    S: Services,
-{
-    let user = repos.users.get(id, caller.map(|c| c.id))
-        .await?
-        .ok_or(RouteError::new_not_found())?
-        .into();
-    Ok(Json(user))
-}
-
 #[tracing::instrument(skip(repos, caller), fields(caller = caller_name(caller.as_ref()), external_id = %external_id))]
 async fn activate_service<U, S>(
     Extension(repos): Extension<Arc<repo::Repositories<U, S>>>,
@@ -110,23 +94,10 @@ where
     let caller = caller.ok_or_else(|| RouteError::new_unauthorized()
         .set_error_data(RestError::new("this call requires the service token")))?;
     let user = usecases::activate_service(&repos, &caller, external_id).await
-        .log_route_error("Failed to activate the service")?
+        .log_route_error("failed to activate the service")?
         .ok_or_else(|| RouteError::new_not_found()
             .set_error_data(RestError::new("the user is not registered with any service of this kind")))?;
     Ok(Json(user.into()))
-}
-
-/// A user serialized to JSON, tagged with the [`UserId`] it was requested under.
-type KeyedUser = (UserId, serde_json::Value);
-
-/// Parses a comma-separated id list (from a query parameter) into numeric ids, ignoring blanks.
-fn parse_ids(raw: &Option<String>) -> Result<Vec<i64>, std::num::ParseIntError> {
-    raw.as_deref().unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::parse::<i64>)
-        .collect()
 }
 
 #[tracing::instrument(skip(repos, caller, params), fields(caller = caller_name(caller.as_ref()), id = ?params.id, external_id = ?params.external_id))]
@@ -140,9 +111,9 @@ where
     S: Services,
 {
     let internal_ids = parse_ids(&params.id)
-        .log_route_warn("Invalid 'id' query parameter")?;
+        .log_route_warn("invalid 'id' query parameter")?;
     let external_ids = parse_ids(&params.external_id)
-        .log_route_warn("Invalid 'external_id' query parameter")?;
+        .log_route_warn("invalid 'external_id' query parameter")?;
     let ids: Vec<UserId> = internal_ids.into_iter().map(UserId::Internal)
         .chain(external_ids.into_iter().map(UserId::External))
         .collect();
@@ -156,7 +127,7 @@ where
             .collect());
 
     let users = repos.users.get_many(ids, caller.map(|c| c.id)).await
-        .log_route_error("Failed to fetch users")?;
+        .log_route_error("failed to fetch users")?;
 
     // Split the results into two id-keyed objects: { "internal": {..}, "external": {..} }.
     let (internal, external): (Vec<KeyedUser>, Vec<KeyedUser>) = users.into_iter()
@@ -168,7 +139,7 @@ where
             Ok((key, value))
         })
         .collect::<Result<Vec<_>, serde_json::Error>>()
-        .log_route_error("Failed to serialize users")?
+        .log_route_error("failed to serialize users")?
         .into_iter()
         .partition(|(key, _)| matches!(key, UserId::Internal(_)));
 
@@ -186,28 +157,6 @@ where
     Ok(Json(serde_json::Value::Object(response)))
 }
 
-/// Prunes a JSON value in place, keeping only object keys named in `paths` (and, for keys with
-/// nested selections like `options.language_code`, recursing into the selected sub-paths). Mirrors
-/// the gRPC-side `project_user` semantics for `FieldMask` projections.
-fn project_value(value: &mut serde_json::Value, paths: &[String]) {
-    let serde_json::Value::Object(map) = value else { return };
-    map.retain(|key, child| {
-        if paths.iter().any(|p| p == key) {
-            return true;
-        }
-        let prefix = format!("{key}.");
-        let sub_paths: Vec<String> = paths.iter()
-            .filter_map(|p| p.strip_prefix(&prefix).map(String::from))
-            .collect();
-        if sub_paths.is_empty() {
-            false
-        } else {
-            project_value(child, &sub_paths);
-            true
-        }
-    });
-}
-
 #[tracing::instrument(skip(repos, caller, req), fields(caller = caller_name(caller.as_ref()), external_id = %req.user.external_id))]
 async fn register_user<U, S>(
     Extension(repos): Extension<Arc<repo::Repositories<U, S>>>,
@@ -222,15 +171,15 @@ where
         (Some(identity), _) => ServiceRef::from(identity),
         // TODO(#31): require the token and drop the `service` field
         (None, Some(service)) => usecases::legacy_service_ref(&repos, &service).await
-            .log_route_error("Failed to get the service")?,
+            .log_route_error("failed to get the service")?,
         (None, None) => return Err(RouteError::new_bad_request()
             .set_error_data(RestError::new("either the service token or the 'service' field is required"))),
     };
 
     let response = match usecases::register_user(&repos, service, req.user, req.consent_info).await {
         Ok(response) => response,
-        Err(e @ RegistrationError::MissingConsent) => return Err(e).log_route_warn("Invalid registration request"),
-        Err(RegistrationError::Repo(e)) => return Err(e).log_route_error("Failed to register user"),
+        Err(e @ RegistrationError::MissingConsent) => return Err(e).log_route_warn("invalid registration request"),
+        Err(RegistrationError::Repo(e)) => return Err(e).log_route_error("failed to register user"),
     };
     let status = match response.status {
         RegistrationStatus::Created => StatusCode::CREATED,
@@ -267,7 +216,7 @@ where
                 ServiceRegistrationError::DeprecatedType(_) => RouteError::new_bad_request(),
                 ServiceRegistrationError::Repo(_) => RouteError::new_internal_server(),
             };
-            tracing::warn!(error = %e, "Service registration failed");
+            tracing::warn!(error = %e, "service registration failed");
             route_error.set_error_data(RestError::from(e))
         });
     let code = result.as_ref().map_or_else(|e| e.status_code(), |_| StatusCode::OK);
@@ -286,7 +235,7 @@ where
     S: Services,
 {
     let lang_code: Code = code.try_into()
-        .log_route_warn("Invalid language code format")?;
+        .log_route_warn("invalid language code format")?;
     update_impl(repos, id, lang_code.into()).await
 }
 
@@ -302,18 +251,8 @@ where
     S: Services,
 {
     location.validate()
-        .log_route_warn("Invalid location coordinates")?;
+        .log_route_warn("invalid location coordinates")?;
     update_impl(repos, id, location.into()).await
-}
-
-async fn update_impl<U, S>(repos: Arc<repo::Repositories<U, S>>, id: i64, target: UpdateTarget) -> Result<Success, RouteError<RestError>>
-where
-    U: Users,
-    S: Services,
-{
-    repos.users.update_value(id, target).await
-        .log_route_error("Failed to update user")?;
-    Ok(Success)
 }
 
 #[tracing::instrument(skip(repos, ctx, caller), fields(caller = caller_name(caller.as_ref()), user_id = %id, variant = %till))]
@@ -336,9 +275,74 @@ where
             route_error.set_error_data(RestError::from(e))
         })?;
     let variant = PremiumVariantRest::from_str(&till)
-        .log_route_warn("Invalid premium variant")?;
+        .log_route_warn("invalid premium variant")?;
     let activation_result = repos.users.activate_premium(id, variant.into()).await
-        .log_route_error("Failed to activate premium")?;
-    tracing::info!(?activation_result, "Premium activation completed");
+        .log_route_error("failed to activate premium")?;
+    tracing::info!(?activation_result, "premium activation completed");
     Ok(Json(PremiumActivationResult::from(activation_result)))
+}
+
+async fn get_user_impl<U, S>(
+    repos: Arc<repo::Repositories<U, S>>,
+    Caller(caller): Caller,
+    id: UserId,
+) -> Result<Json<UserView>, RouteError>
+where
+    U: Users,
+    S: Services,
+{
+    let user = repos.users.get(id, caller.map(|c| c.id))
+        .await?
+        .ok_or(RouteError::new_not_found())?
+        .into();
+    Ok(Json(user))
+}
+
+/// A user serialized to JSON, tagged with the [`UserId`] it was requested under.
+type KeyedUser = (UserId, serde_json::Value);
+
+/// Parses a comma-separated id list (from a query parameter) into numeric ids, ignoring blanks.
+fn parse_ids(raw: &Option<String>) -> Result<Vec<i64>, std::num::ParseIntError> {
+    raw.as_deref().unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::parse::<i64>)
+        .collect()
+}
+
+/// Prunes a JSON value in place, keeping only object keys named in `paths` (and, for keys with
+/// nested selections like `options.language_code`, recursing into the selected sub-paths). Mirrors
+/// the gRPC-side `project_user` semantics for `FieldMask` projections.
+fn project_value(value: &mut serde_json::Value, paths: &[String]) {
+    let serde_json::Value::Object(map) = value else { return };
+    map.retain(|key, child| {
+        if paths.iter().any(|p| p == key) {
+            return true;
+        }
+        let prefix = format!("{key}.");
+        let sub_paths: Vec<String> = paths.iter()
+            .filter_map(|p| p.strip_prefix(&prefix).map(String::from))
+            .collect();
+        if sub_paths.is_empty() {
+            false
+        } else {
+            project_value(child, &sub_paths);
+            true
+        }
+    });
+}
+
+async fn update_impl<U, S>(
+    repos: Arc<repo::Repositories<U, S>>,
+    id: i64,
+    target: UpdateTarget,
+) -> Result<Success, RouteError<RestError>>
+where
+    U: Users,
+    S: Services,
+{
+    repos.users.update_value(id, target).await
+        .log_route_error("failed to update user")?;
+    Ok(Success)
 }

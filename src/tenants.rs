@@ -30,19 +30,6 @@ pub enum Permission {
     ActivatePremium,
 }
 
-#[derive(Deserialize)]
-struct TenantsFile {
-    tenants: Vec<TenantEntry>,
-}
-
-#[derive(Deserialize)]
-struct TenantEntry {
-    id: String,
-    key_sha256: String,
-    #[serde(default)]
-    permissions: HashSet<Permission>,
-}
-
 #[derive(Default)]
 pub struct Tenants {
     by_key_hash: HashMap<[u8; 32], String>,
@@ -55,14 +42,14 @@ impl Tenants {
         let path: String = get_value_or_default("TENANTS_FILE", DEFAULT_TENANTS_FILE.to_owned());
         let path = Path::new(&path);
         if !path.exists() {
-            tracing::warn!(path = %path.display(), "The tenants file is not found: registration of services is disabled");
+            tracing::warn!(path = %path.display(), "the tenants file is not found: registration of services is disabled");
             return Ok(Self::default());
         }
         let content = std::fs::read_to_string(path)
             .with_context(|| format!("couldn't read {}", path.display()))?;
         let tenants = Self::parse(&content)
             .with_context(|| format!("invalid tenants file {}", path.display()))?;
-        tracing::info!(count = tenants.by_key_hash.len(), "Tenants loaded");
+        tracing::info!(count = tenants.by_key_hash.len(), "tenants loaded");
         Ok(tenants)
     }
 
@@ -94,6 +81,19 @@ impl Tenants {
         self.permissions.get(tenant_id)
             .is_some_and(|permissions| permissions.contains(&permission))
     }
+}
+
+#[derive(Deserialize)]
+struct TenantsFile {
+    tenants: Vec<TenantEntry>,
+}
+
+#[derive(Deserialize)]
+struct TenantEntry {
+    id: String,
+    key_sha256: String,
+    #[serde(default)]
+    permissions: HashSet<Permission>,
 }
 
 #[cfg(test)]

@@ -122,11 +122,15 @@ impl<U: Users, S: Services> GrpcServer<U, S> {
             .into_invalid_argument()?;
         self.repos.users.update_value(req.id, repo_target).await
             .into_status()?;
-        tracing::info!("User updated successfully");
+        tracing::info!("user updated successfully");
         Ok(())
     }
 
-    async fn activate_premium_impl(&self, caller: &Caller, req: ActivatePremiumRequest) -> Result<ActivatePremiumResponse, Status> {
+    async fn activate_premium_impl(
+        &self,
+        caller: &Caller,
+        req: ActivatePremiumRequest,
+    ) -> Result<ActivatePremiumResponse, Status> {
         self.ctx.authorize(Interface::Grpc, caller.as_ref(), Permission::ActivatePremium)
             .map_err(authorization_status)?;
         let grpc_variant = PremiumVariant::try_from(req.variant)
@@ -137,13 +141,13 @@ impl<U: Users, S: Services> GrpcServer<U, S> {
             .into_status()?;
 
         let response = updated
-            .inspect(|till| tracing::info!(active_till = %till, "Premium activated successfully"))
+            .inspect(|till| tracing::info!(active_till = %till, "premium activated successfully"))
             .map(|till| ActivatePremiumResponse {
                 updated: true,
                 active_till: Some(SystemTime::from(till).into()),
             })
             .unwrap_or_else(|| {
-                tracing::warn!("Premium activation failed - user not found");
+                tracing::warn!("premium activation failed - user not found");
                 ActivatePremiumResponse {
                     updated: false,
                     active_till: None,
@@ -182,21 +186,6 @@ impl<U: Users, S: Services> GrpcServer<U, S> {
             })?;
         Ok(ServiceRegistrationResponse { token })
     }
-}
-
-fn authorization_status(e: AuthorizationError) -> Status {
-    match e {
-        AuthorizationError::Unauthenticated => Status::unauthenticated(e.to_string()),
-        AuthorizationError::Forbidden(_) => Status::permission_denied(e.to_string()),
-    }
-}
-
-fn to_dto_service(service: Service) -> Result<dto::Service, Status> {
-    let grpc_service_type: ServiceType = service.kind.try_into()
-        .into_invalid_argument()?;
-    let service_type: dto::ServiceType = grpc_service_type.try_into()
-        .into_invalid_argument()?;
-    Ok((service.name, service_type).into())
 }
 
 #[tonic::async_trait]
@@ -243,7 +232,10 @@ where
 
     #[tracing::instrument(skip(self, request), fields(caller, user_id = %request.get_ref().id, variant = %request.get_ref().variant))]
     #[autometrics]
-    async fn activate_premium(&self, request: Request<ActivatePremiumRequest>) -> Result<Response<ActivatePremiumResponse>, Status> {
+    async fn activate_premium(
+        &self,
+        request: Request<ActivatePremiumRequest>,
+    ) -> Result<Response<ActivatePremiumResponse>, Status> {
         let caller = self.authenticate(&request).await?;
         let result = self.activate_premium_impl(&caller, request.into_inner()).await;
         self.observe("activatePremium", &caller, result).map(Response::new)
@@ -251,7 +243,10 @@ where
 
     #[tracing::instrument(skip(self, request), fields(service_name = %request.get_ref().name, kind = %request.get_ref().kind))]
     #[autometrics]
-    async fn register_service(&self, request: Request<Service>) -> Result<Response<ServiceRegistrationResponse>, Status> {
+    async fn register_service(
+        &self,
+        request: Request<Service>,
+    ) -> Result<Response<ServiceRegistrationResponse>, Status> {
         let result = self.register_service_impl(request).await;
         self.observe("registerService", &None, result).map(Response::new)
     }
@@ -263,4 +258,19 @@ where
         let result = self.activate_service_impl(&caller, request.into_inner()).await;
         self.observe("activateService", &caller, result).map(Response::new)
     }
+}
+
+fn authorization_status(e: AuthorizationError) -> Status {
+    match e {
+        AuthorizationError::Unauthenticated => Status::unauthenticated(e.to_string()),
+        AuthorizationError::Forbidden(_) => Status::permission_denied(e.to_string()),
+    }
+}
+
+fn to_dto_service(service: Service) -> Result<dto::Service, Status> {
+    let grpc_service_type: ServiceType = service.kind.try_into()
+        .into_invalid_argument()?;
+    let service_type: dto::ServiceType = grpc_service_type.try_into()
+        .into_invalid_argument()?;
+    Ok((service.name, service_type).into())
 }

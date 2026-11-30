@@ -25,7 +25,12 @@ pub enum AuthorizationError {
 impl AppContext {
     /// Checks that the caller is authenticated (even while [`AuthConfig::required`] is off)
     /// and that its tenant has the permission. Rejections are counted in the metrics.
-    pub fn authorize<'a>(&self, interface: Interface, caller: Option<&'a ServiceIdentity>, permission: Permission) -> Result<&'a ServiceIdentity, AuthorizationError> {
+    pub fn authorize<'a>(
+        &self,
+        interface: Interface,
+        caller: Option<&'a ServiceIdentity>,
+        permission: Permission,
+    ) -> Result<&'a ServiceIdentity, AuthorizationError> {
         let result = match caller {
             None => Err(AuthorizationError::Unauthenticated),
             Some(caller) if self.tenants.has_permission(&caller.tenant_id, permission) => Ok(caller),
@@ -36,7 +41,7 @@ impl AppContext {
                 AuthorizationError::Unauthenticated => "missing",
                 AuthorizationError::Forbidden(_) => "forbidden",
             };
-            tracing::warn!(error = %e, "Unauthorized call");
+            tracing::warn!(error = %e, "unauthorized call");
             self.metrics.record_auth_failure(interface, reason);
         })
     }

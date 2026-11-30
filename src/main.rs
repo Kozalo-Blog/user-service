@@ -63,7 +63,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn run_rest_server(repos: Arc<repo::ProdRepositories>, ctx: AppContext, prometheus: prometheus::Registry) -> anyhow::Result<()> {
+async fn run_rest_server(
+    repos: Arc<repo::ProdRepositories>,
+    ctx: AppContext,
+    prometheus: prometheus::Registry,
+) -> anyhow::Result<()> {
     let (prometheus_layer, metric_handle) = PrometheusMetricLayer::pair();
 
     let app = axum::Router::new()
@@ -112,5 +116,5 @@ async fn shutdown_signal() {
     tokio::signal::ctrl_c()
         .await
         .expect("failed to install CTRL+C signal handler");
-    tracing::info!("Shutdown of the servers…");
+    tracing::info!("shutting down the servers");
 }
