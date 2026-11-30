@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use crate::dto::{Service, ServiceIdentity, ServiceRegistration, ServiceType};
+use crate::dto::{Service, ServiceIdentity, ServiceRegistrationStatus, ServiceType};
 use crate::dto::error::TypeConversionError;
 use crate::repo::error::RepoError;
 
@@ -13,7 +13,7 @@ pub trait Services: Send + Sync {
     fn get_id(&self, service: &Service) -> impl Future<Output = Result<Option<i32>, RepoError<TypeConversionError>>> + Send;
 
     /// Creates the service, claims an unowned one or rotates the token of a service owned by `tenant_id`.
-    fn register(&self, service: &Service, tenant_id: &str, token_hash: &TokenHash) -> impl Future<Output = Result<ServiceRegistration, RepoError<TypeConversionError>>> + Send;
+    fn register(&self, service: &Service, tenant_id: &str, token_hash: &TokenHash) -> impl Future<Output = Result<ServiceRegistrationStatus, RepoError<TypeConversionError>>> + Send;
     fn find_by_token_hash(&self, token_hash: &TokenHash) -> impl Future<Output = Result<Option<ServiceIdentity>, RepoError<TypeConversionError>>> + Send;
 }
 
@@ -85,7 +85,7 @@ impl Services for ServicesPostgres {
     }
 
     #[tracing::instrument(skip(self, token_hash), fields(service_name = %service.name, service_type = ?service.service_type, tenant_id = %tenant_id))]
-    async fn register(&self, service: &Service, tenant_id: &str, token_hash: &TokenHash) -> Result<ServiceRegistration, RepoError<TypeConversionError>> {
+    async fn register(&self, service: &Service, tenant_id: &str, token_hash: &TokenHash) -> Result<ServiceRegistrationStatus, RepoError<TypeConversionError>> {
         let mut tx = self.pool.begin().await?;
         let existing = sqlx::query!(
             "SELECT id, tenant_id FROM Services WHERE name = $1 AND type = $2 FOR UPDATE",
@@ -100,18 +100,18 @@ impl Services for ServicesPostgres {
                     &service.name, service.service_type as ServiceType, tenant_id, token_hash.as_slice())
                     .fetch_one(&mut *tx)
                     .await?;
-                (id, ServiceRegistration::Created)
+                (id, ServiceRegistrationStatus::Created)
             }
             Some(row) if row.tenant_id.as_deref().is_some_and(|owner| owner != tenant_id) => {
                 tracing::warn!(owner = ?row.tenant_id, "The service belongs to another tenant");
-                return Ok(ServiceRegistration::Forbidden);
+                return Ok(ServiceRegistrationStatus::Forbidden);
             }
             Some(row) => {
                 sqlx::query!("UPDATE Services SET tenant_id = $2, token_hash = $3 WHERE id = $1",
                         row.id, tenant_id, token_hash.as_slice())
                     .execute(&mut *tx)
                     .await?;
-                let outcome = if row.tenant_id.is_none() { ServiceRegistration::Claimed } else { ServiceRegistration::Rotated };
+                let outcome = if row.tenant_id.is_none() { ServiceRegistrationStatus::Claimed } else { ServiceRegistrationStatus::Rotated };
                 (row.id, outcome)
             }
         };

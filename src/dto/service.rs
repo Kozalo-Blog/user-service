@@ -57,7 +57,7 @@ impl From<&ServiceIdentity> for ServiceRef {
 
 /// Outcome of `registerService`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ServiceRegistration {
+pub enum ServiceRegistrationStatus {
     /// A new service was created.
     Created,
     /// An existing service without an owner (registered before #24) was claimed by the tenant.

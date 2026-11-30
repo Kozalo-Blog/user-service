@@ -3,7 +3,7 @@
 use derive_more::Display;
 use thiserror::Error;
 use crate::auth::generate_token;
-use crate::dto::{ExternalUser, RegistrationResponse, RegistrationStatus, SavedUser, Service, ServiceIdentity, ServiceRef, ServiceRegistration, ServiceType};
+use crate::dto::{ExternalUser, RegistrationResponse, RegistrationStatus, SavedUser, Service, ServiceIdentity, ServiceRef, ServiceRegistrationStatus, ServiceType};
 use crate::dto::error::TypeConversionError;
 use crate::repo::Repositories;
 use crate::repo::error::RepoError;
@@ -118,7 +118,7 @@ pub async fn register_service<U: Users, S: Services>(
     match repos.services.register(service, tenant_id, &token_hash).await
         .map_err(ServiceRegistrationError::Repo)?
     {
-        ServiceRegistration::Forbidden => Err(ServiceRegistrationError::Forbidden),
+        ServiceRegistrationStatus::Forbidden => Err(ServiceRegistrationError::Forbidden),
         outcome => {
             tracing::info!(tenant_id, ?outcome, "Token issued");
             Ok(token)

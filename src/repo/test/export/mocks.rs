@@ -3,7 +3,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use num_traits::PrimInt;
 use tokio::sync::Mutex;
-use crate::dto::{ExternalUser, PremiumVariant, SavedUser, Service, ServiceIdentity, ServiceRef, ServiceRegistration, ServiceType};
+use crate::dto::{ExternalUser, PremiumVariant, SavedUser, Service, ServiceIdentity, ServiceRef, ServiceRegistrationStatus, ServiceType};
 use crate::dto::error::TypeConversionError;
 use crate::repo::error::RepoError;
 use crate::repo::Repositories;
@@ -81,14 +81,14 @@ impl Services for ServicesMock {
             .transpose()
     }
 
-    async fn register(&self, service: &Service, tenant_id: &str, token_hash: &TokenHash) -> Result<ServiceRegistration, RepoError<TypeConversionError>> {
+    async fn register(&self, service: &Service, tenant_id: &str, token_hash: &TokenHash) -> Result<ServiceRegistrationStatus, RepoError<TypeConversionError>> {
         let existing_id = self.get_id(service).await?;
         let (id, outcome) = match existing_id {
-            None => (self.create(service.service_type, &service.name).await?, ServiceRegistration::Created),
+            None => (self.create(service.service_type, &service.name).await?, ServiceRegistrationStatus::Created),
             Some(id) => match self.owners.lock().await.get(&id) {
-                None => (id, ServiceRegistration::Claimed),
-                Some(owner) if owner.tenant_id == tenant_id => (id, ServiceRegistration::Rotated),
-                Some(_) => return Ok(ServiceRegistration::Forbidden),
+                None => (id, ServiceRegistrationStatus::Claimed),
+                Some(owner) if owner.tenant_id == tenant_id => (id, ServiceRegistrationStatus::Rotated),
+                Some(_) => return Ok(ServiceRegistrationStatus::Forbidden),
             }
         };
         self.owners.lock().await
