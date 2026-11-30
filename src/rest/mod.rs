@@ -1,3 +1,4 @@
+mod auth;
 mod dto;
 mod error;
 mod service;
@@ -6,4 +7,4 @@ mod service;
 mod test;
 
 pub use dto::*;
-pub use service::router;
+pub use service::{router, service_router};

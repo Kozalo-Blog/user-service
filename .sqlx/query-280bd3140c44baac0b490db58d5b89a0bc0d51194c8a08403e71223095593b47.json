@@ -1,0 +1,37 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT usm.user_id, bool_or(usm.service_id = $2) AS \"linked!\"\n                FROM User_Service_Mappings usm\n                JOIN Services s ON s.id = usm.service_id\n                WHERE usm.external_id = $1 AND (usm.service_id = $2 OR ($3 AND s.type = 'telegram-bot'))\n                GROUP BY usm.user_id\n                ORDER BY usm.user_id\n                LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "user_service_mappings",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "linked!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "280bd3140c44baac0b490db58d5b89a0bc0d51194c8a08403e71223095593b47"
+}

@@ -31,13 +31,6 @@ pub struct Location {
 #[derive(Debug, Eq, PartialEq, Copy, Clone)]
 pub struct Code([char; 2]);
 
-#[cfg(test)]
-impl std::fmt::Display for Code {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_fmt(format_args!("{}{}", self.0[0], self.0[1]))
-    }
-}
-
 
 // IMPLEMENTATIONS
 
@@ -132,5 +125,12 @@ impl Add<DateTime<Utc>> for PremiumVariant {
         initial_date
             .checked_add_months(months)
             .expect("something very bad was happened: the date, till the premium subscription will be active, is out of range O_o")
+    }
+}
+
+#[cfg(test)]
+impl std::fmt::Display for Code {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_fmt(format_args!("{}{}", self.0[0], self.0[1]))
     }
 }

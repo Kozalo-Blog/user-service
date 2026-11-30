@@ -45,7 +45,7 @@ where
             tracing::warn!(
                 key = %key,
                 default = %default,
-                "Environment variable not set, using default"
+                "environment variable not set, using default"
             );
             anyhow!(e)
         })
@@ -56,7 +56,7 @@ where
                     value = %v,
                     default = %default,
                     error = %e,
-                    "Invalid environment variable value, using default"
+                    "invalid environment variable value, using default"
                 );
                 anyhow!(e)
             })

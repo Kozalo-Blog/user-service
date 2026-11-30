@@ -1,24 +1,25 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use num_traits::PrimInt;
 use tokio::sync::Mutex;
-use crate::dto::{ExternalUser, PremiumVariant, SavedUser, Service, ServiceType};
+use crate::dto::{ExternalUser, PremiumVariant, SavedUser, Service, ServiceIdentity, ServiceRef, ServiceRegistrationStatus, ServiceType};
 use crate::dto::error::TypeConversionError;
 use crate::repo::error::RepoError;
 use crate::repo::Repositories;
-use crate::repo::services::Services;
-use crate::repo::users::{UpdateTarget, UserId, Users};
+use crate::repo::services::{Services, TokenHash};
+use crate::repo::users::{UpdateTarget, UserId, UserLink, Users};
 
 pub trait CtorWithData<K: PrimInt, V> {
     fn with_data(data: HashMap<K, V>) -> Self;
 }
 
 macro_rules! create_mock_struct {
-    ($type_name:ident, $id_type:ty, $key_type:ty, $value_type:ty, $data_field:ident) => {
+    ($type_name:ident, $id_type:ty, $key_type:ty, $value_type:ty, $data_field:ident $(, $extra_field:ident: $extra_type:ty)*) => {
         pub struct $type_name {
             id_seq: Arc<Mutex<dyn Iterator<Item=$id_type> + Send + Sync + 'static>>,
-            $data_field: Arc<Mutex<HashMap<$key_type, $value_type>>>
+            $data_field: Arc<Mutex<HashMap<$key_type, $value_type>>>,
+            $($extra_field: Arc<Mutex<$extra_type>>,)*
         }
 
         impl Default for $type_name {
@@ -26,6 +27,7 @@ macro_rules! create_mock_struct {
                 Self {
                     id_seq: Arc::new(Mutex::new((1..).into_iter())),
                     $data_field: Arc::new(Mutex::new(HashMap::new())),
+                    $($extra_field: Arc::new(Mutex::new(Default::default())),)*
                 }
             }
         }
@@ -48,12 +50,19 @@ macro_rules! create_mock_struct {
     };
 }
 
-create_mock_struct!(ServicesMock, i32, i32, Service, services);
-create_mock_struct!(UsersMock, i64, ExternalId, SavedUser, users);
+create_mock_struct!(ServicesMock, i32, i32, Service, services, owners: HashMap<i32, ServiceOwner>);
+// all services share the id space of the users in the mock
+create_mock_struct!(UsersMock, i64, ExternalId, SavedUser, users, links: HashSet<(i64, i32)>);
+
+/// The tenant that owns a service in [`ServicesMock`] and the hash of the service's current token.
+struct ServiceOwner {
+    tenant_id: String,
+    token_hash: TokenHash,
+}
 
 impl Services for ServicesMock {
     async fn create(&self, service_type: ServiceType, name: &str) -> Result<i32, RepoError<TypeConversionError>> {
-        tracing::info!("ServiceMock:create: {name} ({service_type:?})");
+        tracing::info!(name, ?service_type, "mock: service created");
         let id = self.gen_id().await;
         let service = (name.to_string(), service_type).into();
         self.services.lock().await
@@ -71,50 +80,82 @@ impl Services for ServicesMock {
             .next()
             .transpose()
     }
+
+    async fn register(
+        &self,
+        service: &Service,
+        tenant_id: &str,
+        token_hash: &TokenHash,
+    ) -> Result<ServiceRegistrationStatus, RepoError<TypeConversionError>> {
+        let existing_id = self.get_id(service).await?;
+        let (id, outcome) = match existing_id {
+            None => (self.create(service.service_type, &service.name).await?, ServiceRegistrationStatus::Created),
+            Some(id) => match self.owners.lock().await.get(&id) {
+                None => (id, ServiceRegistrationStatus::Claimed),
+                Some(owner) if owner.tenant_id == tenant_id => (id, ServiceRegistrationStatus::Rotated),
+                Some(_) => return Ok(ServiceRegistrationStatus::Forbidden),
+            }
+        };
+        self.owners.lock().await
+            .insert(id, ServiceOwner { tenant_id: tenant_id.to_owned(), token_hash: *token_hash });
+        Ok(outcome)
+    }
+
+    async fn find_by_token_hash(
+        &self,
+        token_hash: &TokenHash,
+    ) -> Result<Option<ServiceIdentity>, RepoError<TypeConversionError>> {
+        let owners = self.owners.lock().await;
+        let services = self.services.lock().await;
+        let identity = owners.iter()
+            .find(|(_, owner)| owner.token_hash == *token_hash)
+            .and_then(|(id, owner)| services.get(id).map(|service| ServiceIdentity {
+                id: *id,
+                name: service.name.clone(),
+                service_type: service.service_type,
+                tenant_id: owner.tenant_id.clone(),
+            }));
+        Ok(identity)
+    }
 }
 
 pub type ExternalId = i64;
 
 impl Users for UsersMock {
     #[tracing::instrument(skip(self), fields(user_id = %id))]
-    async fn get(&self, id: UserId) -> Result<Option<SavedUser>, RepoError<TypeConversionError>> {
-        let users = self.users.lock().await;
-        match id {
-            UserId::Internal(internal_id) => users.values()
-                .filter(|&usr| usr.id == internal_id)
-                .cloned()
-                .map(Ok)
-                .take(1)
-                .next()
-                .transpose(),
-            UserId::External(external_id) => users.get(&external_id)
-                .map(|usr_ref| Ok(usr_ref.clone()))
-                .transpose()
-        }
+    async fn get(
+        &self,
+        id: UserId,
+        service_id: Option<i32>,
+    ) -> Result<Option<SavedUser>, RepoError<TypeConversionError>> {
+        Ok(self.get_many(vec![id], service_id).await?
+            .remove(&id))
     }
 
-    async fn get_many(&self, ids: Vec<UserId>) -> Result<HashMap<UserId, SavedUser>, RepoError<TypeConversionError>> {
+    async fn get_many(
+        &self,
+        ids: Vec<UserId>,
+        service_id: Option<i32>,
+    ) -> Result<HashMap<UserId, SavedUser>, RepoError<TypeConversionError>> {
         let users = self.users.lock().await;
-        let mut found = HashMap::new();
-        for id in ids {
-            match id {
-                UserId::Internal(internal_id) => {
-                    if let Some(usr) = users.values().find(|usr| usr.id == internal_id) {
-                        found.insert(id, usr.clone());
-                    }
-                }
-                UserId::External(external_id) => {
-                    if let Some(usr) = users.get(&external_id) {
-                        found.insert(id, usr.clone());
-                    }
-                }
-            }
-        }
+        let links = self.links.lock().await;
+        let found = ids.into_iter()
+            .filter_map(|id| match id {
+                UserId::Internal(internal_id) => users.values().find(|usr| usr.id == internal_id),
+                UserId::External(external_id) => users.get(&external_id)
+                    .filter(|usr| service_id.is_none_or(|srv_id| links.contains(&(usr.id, srv_id)))),
+            }.map(|usr| (id, usr.clone())))
+            .collect();
         Ok(found)
     }
 
-    async fn register(&self, user: ExternalUser, service_id: i32, _: serde_json::Value) -> Result<i64, RepoError<TypeConversionError>> {
-        tracing::info!("UsersMock:register: {user:?} (service_id = {service_id})");
+    async fn register(
+        &self,
+        user: ExternalUser,
+        service_id: i32,
+        _: serde_json::Value,
+    ) -> Result<i64, RepoError<TypeConversionError>> {
+        tracing::info!(?user, service_id, "mock: user registered");
         let id = self.gen_id().await;
         let saved_user = SavedUser {
             id,
@@ -125,21 +166,42 @@ impl Users for UsersMock {
         };
 
         self.users.lock().await
-            .insert(user.external_id as ExternalId, saved_user)
-            .map(|_| Ok(id))
-            .unwrap_or(Ok(id))
+            .insert(user.external_id as ExternalId, saved_user);
+        self.links.lock().await
+            .insert((id, service_id));
+        Ok(id)
     }
 
-    async fn get_user_id(&self, _: i32, external_id: i64) -> Result<Option<i64>, RepoError<TypeConversionError>> {
-        let user_id = external_id as ExternalId;
-        self.users.lock().await
-            .get(&user_id)
-            .map(|usr| Ok(usr.id))
-            .transpose()
+    async fn find_in_id_space(
+        &self,
+        service: ServiceRef,
+        external_id: i64,
+    ) -> Result<Option<UserLink>, RepoError<TypeConversionError>> {
+        let links = self.links.lock().await;
+        let link = self.users.lock().await
+            .get(&external_id)
+            .map(|usr| UserLink {
+                user_id: usr.id,
+                linked: links.contains(&(usr.id, service.id)),
+            });
+        Ok(link)
+    }
+
+    async fn link_service(
+        &self,
+        user_id: i64,
+        service_id: i32,
+        _: i64,
+        _: Option<serde_json::Value>,
+    ) -> Result<(), RepoError<TypeConversionError>> {
+        tracing::info!(user_id, service_id, "mock: user linked to the service");
+        self.links.lock().await
+            .insert((user_id, service_id));
+        Ok(())
     }
 
     async fn update_value(&self, user_id: i64, target: UpdateTarget) -> Result<(), RepoError<TypeConversionError>> {
-        tracing::info!("UsersMock:update_value for {user_id} - {target:?}");
+        tracing::info!(user_id, ?target, "mock: user value updated");
         self.modify_user(user_id, |user| {
             match target {
                 UpdateTarget::Language(code) => { user.language_code.replace(code); },
@@ -148,8 +210,12 @@ impl Users for UsersMock {
         }).await.map_err(|e| RepoError::Database(e.into()))
     }
 
-    async fn activate_premium(&self, user_id: i64, variant: PremiumVariant) -> Result<Option<DateTime<Utc>>, RepoError<TypeConversionError>> {
-        tracing::info!("UsersMock:activate_premium for {user_id} for {}", variant as u32);
+    async fn activate_premium(
+        &self,
+        user_id: i64,
+        variant: PremiumVariant,
+    ) -> Result<Option<DateTime<Utc>>, RepoError<TypeConversionError>> {
+        tracing::info!(user_id, ?variant, "mock: premium activated");
         let premium_active = self.find_user(user_id).await
             .map_err(|e| RepoError::Database(e.into()))?
             .premium_till.is_some();

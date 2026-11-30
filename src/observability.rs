@@ -35,7 +35,7 @@ pub fn init_tracing() -> Result<SdkTracerProvider, Box<dyn std::error::Error>> {
         .with(fmt_layer)
         .try_init()?;
 
-    tracing::info!(service_name = %SERVICE_NAME, "Tracing initialized");
+    tracing::info!(service_name = %SERVICE_NAME, "tracing initialized");
     Ok(provider)
 }
 

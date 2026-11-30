@@ -46,7 +46,9 @@ impl ProdRepositories {
     }
 }
 
-pub async fn establish_database_connection(config: &DatabaseConfig) -> Result<sqlx::Pool<sqlx::Postgres>, anyhow::Error> {
+pub async fn establish_database_connection(
+    config: &DatabaseConfig,
+) -> Result<sqlx::Pool<sqlx::Postgres>, anyhow::Error> {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(config.max_connections)
         .connect(config.url.as_str()).await?;

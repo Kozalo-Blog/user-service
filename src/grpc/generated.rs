@@ -85,6 +85,8 @@ pub struct UnspecifiedServiceType;
 impl TryInto<dto::ServiceType> for ServiceType {
     type Error = UnspecifiedServiceType;
 
+    // existing services of the deprecated types keep working
+    #[allow(deprecated)]
     fn try_into(self) -> Result<dto::ServiceType, Self::Error> {
         match self {
             ServiceType::Unspecified => Err(UnspecifiedServiceType),
@@ -92,6 +94,10 @@ impl TryInto<dto::ServiceType> for ServiceType {
             ServiceType::TelegramChannel => Ok(dto::ServiceType::TelegramChannel),
             ServiceType::Website => Ok(dto::ServiceType::Website),
             ServiceType::Application => Ok(dto::ServiceType::Application),
+            ServiceType::ApplicationAndroid => Ok(dto::ServiceType::ApplicationAndroid),
+            ServiceType::ApplicationIos => Ok(dto::ServiceType::ApplicationIos),
+            ServiceType::ApplicationDesktop => Ok(dto::ServiceType::ApplicationDesktop),
+            ServiceType::ApplicationBackend => Ok(dto::ServiceType::ApplicationBackend),
         }
     }
 }
