@@ -8,7 +8,7 @@ use axum_route_error::RouteError;
 use axum::http::StatusCode;
 use crate::context::{AppContext, AuthorizationError};
 use crate::dto::{Code, Location, RegistrationResponse, RegistrationStatus, Service, ServiceRef};
-use crate::metrics::Interface;
+use crate::metrics::{caller_name, Interface};
 use crate::rest::error::RestErrorExt;
 use crate::{repo, usecases};
 use crate::repo::users::{UpdateTarget, UserId, Users};
@@ -55,7 +55,7 @@ where
         .layer(Extension(ctx))
 }
 
-#[tracing::instrument(skip(repos, caller), fields(user_id = %id))]
+#[tracing::instrument(skip(repos, caller), fields(caller = caller.name(), user_id = %id))]
 async fn get_user<U, S>(
     Extension(repos): Extension<Arc<repo::Repositories<U, S>>>,
     Extension(caller): Extension<Caller>,
@@ -68,7 +68,7 @@ where
     get_user_impl(repos, caller, UserId::Internal(id)).await
 }
 
-#[tracing::instrument(skip(repos, caller), fields(external_id = %id))]
+#[tracing::instrument(skip(repos, caller), fields(caller = caller.name(), external_id = %id))]
 async fn get_external_user<U, S>(
     Extension(repos): Extension<Arc<repo::Repositories<U, S>>>,
     Extension(caller): Extension<Caller>,
@@ -97,7 +97,7 @@ where
     Ok(Json(user))
 }
 
-#[tracing::instrument(skip(repos, caller), fields(external_id = %external_id))]
+#[tracing::instrument(skip(repos, caller), fields(caller = caller_name(caller.as_ref()), external_id = %external_id))]
 async fn activate_service<U, S>(
     Extension(repos): Extension<Arc<repo::Repositories<U, S>>>,
     Extension(Caller(caller)): Extension<Caller>,
@@ -129,7 +129,7 @@ fn parse_ids(raw: &Option<String>) -> Result<Vec<i64>, std::num::ParseIntError> 
         .collect()
 }
 
-#[tracing::instrument(skip(repos, caller, params), fields(id = ?params.id, external_id = ?params.external_id))]
+#[tracing::instrument(skip(repos, caller, params), fields(caller = caller_name(caller.as_ref()), id = ?params.id, external_id = ?params.external_id))]
 async fn search_users<U, S>(
     Extension(repos): Extension<Arc<repo::Repositories<U, S>>>,
     Extension(Caller(caller)): Extension<Caller>,
@@ -208,7 +208,7 @@ fn project_value(value: &mut serde_json::Value, paths: &[String]) {
     });
 }
 
-#[tracing::instrument(skip(repos, caller, req), fields(external_id = %req.user.external_id))]
+#[tracing::instrument(skip(repos, caller, req), fields(caller = caller_name(caller.as_ref()), external_id = %req.user.external_id))]
 async fn register_user<U, S>(
     Extension(repos): Extension<Arc<repo::Repositories<U, S>>>,
     Extension(Caller(caller)): Extension<Caller>,
@@ -275,9 +275,10 @@ where
     result
 }
 
-#[tracing::instrument(skip(repos), fields(user_id = %id, language_code = %code))]
+#[tracing::instrument(skip(repos, caller), fields(caller = caller.name(), user_id = %id, language_code = %code))]
 async fn update_language<U, S>(
     Extension(repos): Extension<Arc<repo::Repositories<U, S>>>,
+    Extension(caller): Extension<Caller>,
     Path((id, code)): Path<(i64, String)>,
 ) -> Result<Success, RouteError<RestError>>
 where
@@ -289,9 +290,10 @@ where
     update_impl(repos, id, lang_code.into()).await
 }
 
-#[tracing::instrument(skip(repos), fields(user_id = %id, lat = %location.latitude, lon = %location.longitude))]
+#[tracing::instrument(skip(repos, caller), fields(caller = caller.name(), user_id = %id, lat = %location.latitude, lon = %location.longitude))]
 async fn update_location<U, S>(
     Extension(repos): Extension<Arc<repo::Repositories<U, S>>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<i64>,
     Query(location): Query<Location>,
 ) -> Result<Success, RouteError<RestError>>
@@ -314,7 +316,7 @@ where
     Ok(Success)
 }
 
-#[tracing::instrument(skip(repos, ctx, caller), fields(user_id = %id, variant = %till))]
+#[tracing::instrument(skip(repos, ctx, caller), fields(caller = caller_name(caller.as_ref()), user_id = %id, variant = %till))]
 async fn activate_premium<U, S>(
     Extension(repos): Extension<Arc<repo::Repositories<U, S>>>,
     Extension(ctx): Extension<AppContext>,

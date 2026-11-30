@@ -10,6 +10,11 @@ use crate::dto::ServiceIdentity;
 // TODO(#31): drop once every consumer sends its token
 pub const ANONYMOUS: &str = "anonymous";
 
+/// The name logs and metrics attribute a call to.
+pub fn caller_name(caller: Option<&ServiceIdentity>) -> &str {
+    caller.map_or(ANONYMOUS, |identity| identity.name.as_str())
+}
+
 #[derive(Debug, Copy, Clone, Display)]
 pub enum Interface {
     #[display("grpc")]
@@ -39,11 +44,9 @@ impl Metrics {
 
     /// `code` is the gRPC status code or the HTTP status of the response.
     pub fn record_request(&self, interface: Interface, method: &str, caller: Option<&ServiceIdentity>, code: &str) {
-        let (service, tenant) = caller
-            .map(|identity| (identity.name.as_str(), identity.tenant_id.as_str()))
-            .unwrap_or((ANONYMOUS, ""));
+        let tenant = caller.map_or("", |identity| identity.tenant_id.as_str());
         self.requests
-            .with_label_values(&[service, tenant, &interface.to_string(), method, code])
+            .with_label_values(&[caller_name(caller), tenant, &interface.to_string(), method, code])
             .inc();
     }
 

@@ -11,7 +11,7 @@ use crate::grpc::generated::project_user;
 use crate::grpc::generated::update_user_request::Target;
 use crate::dto::{ServiceIdentity, ServiceRef};
 use crate::{dto, repo, usecases};
-use crate::metrics::Interface;
+use crate::metrics::{caller_name, Interface};
 use crate::repo::users::{UserId, Users};
 use crate::repo::services::Services;
 use crate::grpc::error::{internal_status, IntoStatusExt, IntoStatusOptionExt};
@@ -39,9 +39,8 @@ impl<U: Users, S: Services> GrpcServer<U, S> {
             .transpose()?;
         let caller = authenticate(&self.repos.services, self.ctx.auth, header).await
             .inspect_err(|e| self.ctx.metrics.record_auth_failure(Interface::Grpc, e.reason()))?;
-        if let Some(caller) = &caller {
-            tracing::Span::current().record("caller", caller.name.as_str());
-        }
+        // every handler declares an empty `caller` field in its span
+        tracing::Span::current().record("caller", caller_name(caller.as_ref()));
         Ok(caller)
     }
 

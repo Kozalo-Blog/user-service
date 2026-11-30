@@ -6,7 +6,8 @@ use axum_route_error::RouteError;
 use crate::auth::{authenticate, AuthError, AUTHORIZATION_HEADER};
 use crate::context::AppContext;
 use crate::dto::ServiceIdentity;
-use crate::metrics::Interface;
+use tracing_opentelemetry::OpenTelemetrySpanExt;
+use crate::metrics::{caller_name, Interface};
 use crate::repo::Repositories;
 use crate::repo::services::Services;
 use crate::repo::users::Users;
@@ -16,6 +17,13 @@ use crate::rest::RestError;
 /// `None` for a call without a token while authentication is not required.
 #[derive(Clone)]
 pub struct Caller(pub Option<ServiceIdentity>);
+
+impl Caller {
+    /// The name the handler spans and the metrics attribute the call to.
+    pub fn name(&self) -> &str {
+        caller_name(self.0.as_ref())
+    }
+}
 
 pub struct AuthState<U: Users, S: Services> {
     pub repos: Arc<Repositories<U, S>>,
@@ -53,6 +61,8 @@ pub async fn authenticate_layer<U: Users, S: Services>(
     let method = format!("{} {}", request.method(), request.extensions().get::<MatchedPath>()
         .map(MatchedPath::as_str)
         .unwrap_or("unknown"));
+    // the HTTP span of the OTel middleware doesn't declare a `caller` field, so it's set as an OTel attribute
+    tracing::Span::current().set_attribute("caller", caller_name(caller.as_ref()).to_owned());
     request.extensions_mut().insert(Caller(caller.clone()));
     let response = next.run(request).await;
     state.ctx.metrics.record_request(Interface::Rest, &method, caller.as_ref(), response.status().as_str());
